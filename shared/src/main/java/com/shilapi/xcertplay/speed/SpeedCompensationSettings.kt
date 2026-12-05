@@ -20,8 +20,7 @@ data class SpeedCompensationSettings(
     val preset: SpeedCompensationPreset = SpeedCompensationPreset.OFF,
     val customCurve: SpeedCompensationCurve = SpeedCompensationCurve.STANDARD,
 ) {
-    val curve: SpeedCompensationCurve
-        get() = when (preset) {
+    val curve: SpeedCompensationCurve = when (preset) {
             SpeedCompensationPreset.OFF -> SpeedCompensationCurve.NEUTRAL
             SpeedCompensationPreset.WEAK -> SpeedCompensationCurve.STANDARD.scaledBy(WEAK_FACTOR)
             SpeedCompensationPreset.STANDARD -> SpeedCompensationCurve.STANDARD

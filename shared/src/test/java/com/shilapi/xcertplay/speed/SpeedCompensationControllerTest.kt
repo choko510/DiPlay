@@ -247,6 +247,25 @@ class SpeedCompensationControllerTest {
     }
 
     @Test
+    fun providerRecoveryRequiresAFreshFixAndTestModeStillWorks() {
+        val harness = newHarness()
+        harness.enableStandard()
+        harness.drive(100.0, ticks = 20)
+        harness.controller.onGpsStatus(SpeedSourceStatus(SpeedGpsState.PROVIDER_DISABLED))
+        harness.coast(20)
+        assertTrue(harness.controller.state().gains.isNeutral)
+        harness.controller.onGpsStatus(SpeedSourceStatus(SpeedGpsState.WAITING_FIX))
+        harness.coast(10)
+        assertTrue(harness.controller.state().stale)
+        assertTrue(harness.controller.state().gains.isNeutral)
+        harness.controller.onGpsStatus(SpeedSourceStatus(SpeedGpsState.PERMISSION_DENIED))
+        harness.controller.setTestSpeed(120.0)
+        harness.coast(30)
+        assertEquals(4.0, harness.controller.state().gains.volumeDb, 0.02)
+        harness.controller.stop()
+    }
+
+    @Test
     fun gpsStatusIsReportedSeparatelyFromTheSpeedValue() {
         val controller = SpeedCompensationController()
         controller.start()

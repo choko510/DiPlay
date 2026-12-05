@@ -84,6 +84,9 @@ class SpeedCompensationController(
             lastEmittedGains = SpeedCompensationGains.NEUTRAL
             estimate = SpeedEstimate(0.0, stopped = true, stale = true)
             gpsState = SpeedGpsState.WAITING_FIX
+            sourceBlocked = false
+            lastFixNanos = Long.MIN_VALUE
+            lastSpeedAccuracy = null
         }
         publish(force = true)
     }
@@ -119,13 +122,19 @@ class SpeedCompensationController(
             gpsState = status.state
             // A disabled provider or a lost permission must not keep compensating on the last
             // known speed while the staleness timeout runs out.
+            if (status.state.blocksBoost && !sourceBlocked && testSpeedKmh == null) {
+                estimator.reset()
+                estimate = SpeedEstimate(0.0, stopped = true, stale = true)
+                lastFixNanos = Long.MIN_VALUE
+                lastSpeedAccuracy = null
+            }
             sourceBlocked = status.state.blocksBoost
         }
     }
 
     fun onFix(fix: SpeedFix) {
         synchronized(lock) {
-            if (testSpeedKmh != null) return
+            if (testSpeedKmh != null || sourceBlocked || !started) return
             if (fix.elapsedRealtimeNanos > lastFixNanos) lastFixNanos = fix.elapsedRealtimeNanos
             lastSpeedAccuracy = fix.speedAccuracyMetersPerSecond
             if (fix.speedKmh == null) {

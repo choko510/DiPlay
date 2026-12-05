@@ -5124,6 +5124,42 @@ static void test_speed_output_attenuation_is_scalar_and_bounded(void) {
     dsp_engine_destroy(engine);
 }
 
+static void test_speed_output_attenuation_hot_release_is_monotonic(void) {
+    const int rates[] = {44100, 48000};
+    for (size_t n = 0; n < 2; n++) {
+        const int rate = rates[n];
+        const int channels = n == 0 ? 1 : 2;
+        const size_t count = 512u * (size_t)channels;
+        dsp_engine *engine = create_speed_comp_test_engine(rate, channels, 512);
+        assert_true(engine != NULL, "attenuation ramp engine creates");
+        assert_true(dsp_engine_bind_hot_update_context(engine, rate, channels, 7, 9, 3, 1, 1),
+            "attenuation ramp binds MEDIA context");
+        const dsp_speed_comp_config stopped = {1, -4.0, 0.0, 0.0, 0.0};
+        assert_true(dsp_engine_set_speed_comp_config(engine, &stopped), "stopped attenuation config");
+        float input[1024], output[1024];
+        for (size_t i = 0; i < count; i++) input[i] = 0.95f;
+        const dsp_speed_comp_config released = {0, 0.0, 0.0, 0.0, 0.0};
+        const dsp_engine_hot_update update = speed_comp_hot_update(61, released);
+        assert_true(dsp_engine_enqueue_hot_update(engine, &update), "release attenuation HOT");
+        double previous = (double)input[0] * pow(10.0, -4.0 / 20.0);
+        for (int block = 0; block < 30; block++) {
+            assert_true(dsp_engine_process(engine, input, count, output, count, 512, channels) == DSP_STATUS_OK,
+                "release attenuation PCM");
+            for (size_t i = 0; i < count; i++) {
+                const double actual = output[i];
+                assert_true(actual >= previous - 1e-6 && actual <= input[i] + 1e-6,
+                    "release is monotonic and bounded by original PCM");
+                assert_true(actual - previous < 0.001, "release has no gain step");
+                previous = actual;
+            }
+            if (block == 0) assert_true(dsp_engine_get_hot_ack_token(engine) == 0, "release is not instant");
+        }
+        assert_true(dsp_engine_get_hot_ack_token(engine) == 61, "release settles and ACKs");
+        assert_true(memcmp(input, output, count * sizeof(float)) == 0, "disabled output is bit exact");
+        dsp_engine_destroy(engine);
+    }
+}
+
 int main(void) {
     test_gain_and_meter();
     test_bad_handles_arguments_and_capacities();
@@ -5186,6 +5222,7 @@ int main(void) {
     test_dynamic_bass_precedes_compressor_processing();
     test_dynamic_bass_graph_is_block_boundary_invariant();
     test_speed_output_attenuation_is_scalar_and_bounded();
+    test_speed_output_attenuation_hot_release_is_monotonic();
     test_speed_comp_disabled_is_bit_exact();
     test_speed_comp_hot_update_is_fenced_and_bounded();
     test_speed_comp_ramps_and_keeps_levels_finite();

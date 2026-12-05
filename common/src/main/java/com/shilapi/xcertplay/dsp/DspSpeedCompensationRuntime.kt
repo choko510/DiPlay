@@ -203,8 +203,8 @@ internal class DspSpeedCompensationRuntime(
     }
 
     private fun onFix(fix: SpeedFix) {
-        controller.onFix(fix)
         forwardSourceStatus()
+        controller.onFix(fix)
     }
 
     /**

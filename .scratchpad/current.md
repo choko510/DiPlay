@@ -21,3 +21,10 @@
 - 既知の音響仕様: 予約は最悪ケース（STANDARD 6.8dB）を先に確保するため、有効化時は一度PREAMPが下がる（クロスフェード約20ms）。ブースト開始は350ms後。
 - ローカル検証（当該作業ツリー）: `:shared` + `:common` unit **1197 PASS**、native DSPテスト PASS、`:mobile`/`:automotive` debugビルド PASS、app module `lintDebug` PASS、R8後JNIマッピング検証 PASS、`check_public_tree.py` PASS。ASan/UBSanはローカルMSYS2に `-lasan`/`-lubsan` が無く **BLOCKED_ENV**（CIで確認）。
 - **未検証:** TS10/K706実機でのGPS速度精度・実際の音量変化・通話/ナビ/アシスタントへの非適用・バックグラウンド再生中の挙動・CPU負荷。リリース可と主張しない。
+
+## 車速連動音量の再設計（PR #83 follow-up）
+
+- 上記の車速EQ・最悪ケースPREAMP予約・350ms待機仕様は旧実装。新しい製品経路はリミッター後段の0〜-6dBの単一音量係数のみ。停車時の相対基準を手動で調整し、速度に伴い減衰を解除する。GPS喪失時は停車基準へ戻る。初期OFF。従来のEQ値は読み込み時に無効化。
+- 標準の停車時比: 0/30/60/100/120km/h = 0/0.8/2/3.5/4dB、弱0.5倍、強1.4倍。コントローラ0.45s、native減衰ランプ250ms。既存HOT rolloutがOFFの場合は従来どおり変更が保留され得る。
+- 旧低レベルDSP APIは互換・回帰検証のため残すが、製品ランタイムからは正のゲイン・帯域補正・予約を発行しない。
+- 新規テストを追加したが、Android/NDKビルド・CI・実機は未実行。旧実装のテスト結果を新HEADに流用しない。

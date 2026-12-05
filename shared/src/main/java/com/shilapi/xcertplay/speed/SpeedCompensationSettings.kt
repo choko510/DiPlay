@@ -16,7 +16,7 @@ enum class SpeedCompensationPreset {
 data class SpeedCompensationSettings(
     val masterEnabled: Boolean = false,
     val volumeEnabled: Boolean = true,
-    val eqEnabled: Boolean = true,
+    val eqEnabled: Boolean = false, // Legacy draft preference; never applied.
     val preset: SpeedCompensationPreset = SpeedCompensationPreset.OFF,
     val customCurve: SpeedCompensationCurve = SpeedCompensationCurve.STANDARD,
 ) {
@@ -26,24 +26,16 @@ data class SpeedCompensationSettings(
             SpeedCompensationPreset.WEAK -> SpeedCompensationCurve.STANDARD.scaledBy(WEAK_FACTOR)
             SpeedCompensationPreset.STANDARD -> SpeedCompensationCurve.STANDARD
             SpeedCompensationPreset.STRONG -> SpeedCompensationCurve.STANDARD.scaledBy(STRONG_FACTOR)
-            SpeedCompensationPreset.CUSTOM -> customCurve
+            SpeedCompensationPreset.CUSTOM -> customCurve.volumeOnly()
         }
 
     val volumeActive: Boolean get() = masterEnabled && volumeEnabled && curve.maxVolumeDb > 0.0
 
-    val eqActive: Boolean get() = masterEnabled && eqEnabled &&
-        (curve.maxLowDb > 0.0 || curve.maxMidDb > 0.0 || curve.maxHighDb > 0.0)
+    val eqActive: Boolean get() = false
+    val active: Boolean get() = volumeActive
 
-    val active: Boolean get() = volumeActive || eqActive
-
-    /** Worst-case boost that auto headroom must reserve while the feature is active. */
-    val reservedBoostDb: Double
-        get() {
-            if (!active) return 0.0
-            val curve = curve
-            return (if (volumeActive) curve.maxVolumeDb else 0.0) +
-                (if (eqActive) curve.maxLowDb + curve.maxMidDb + curve.maxHighDb else 0.0)
-        }
+    /** Maximum relative volume range, not a preamp reservation. */
+    val reservedBoostDb: Double get() = if (volumeActive) curve.maxVolumeDb else 0.0
 
     fun withPreset(preset: SpeedCompensationPreset): SpeedCompensationSettings {
         // Selecting a non-custom preset keeps the custom curve untouched so the user can
@@ -65,7 +57,7 @@ data class SpeedCompensationSettings(
     )
 
     fun withCustomCurve(curve: SpeedCompensationCurve): SpeedCompensationSettings =
-        copy(preset = SpeedCompensationPreset.CUSTOM, customCurve = curve)
+        copy(preset = SpeedCompensationPreset.CUSTOM, eqEnabled = false, customCurve = curve.volumeOnly())
 
     fun resetToDefaults(): SpeedCompensationSettings = SpeedCompensationSettings()
 

@@ -9,6 +9,18 @@ class DspSpeedCompensationConfigTest {
     private val format = DspAudioFormat(48_000, 2)
 
     @Test
+    fun outputAttenuationNeverChangesPreampAndUsesNegativeNativeGain() {
+        val base = DspRuntimeConfig(enabled = true)
+        val attenuation = DspSpeedCompensationConfig(enabled = true, outputAttenuationDb = 4.0)
+        val target = base.withSpeedCompensation(attenuation)
+        val prepared = target.prepare(format)
+        assertEquals(base.prepare(format).appliedPreampDb, prepared.appliedPreampDb, 1e-9)
+        assertEquals(-4.0, prepared.speedCompensation[1], 0.0)
+        assertTrue(DspUpdatePlanner.speedCompensationKeepsPreampStable(base, target, format))
+        assertTrue(runCatching { attenuation.copy(lowGainDb = 1.0) }.isFailure)
+    }
+
+    @Test
     fun nativeValuesMatchTheDocumentedPayloadOrder() {
         val config = DspSpeedCompensationConfig(
             enabled = true,

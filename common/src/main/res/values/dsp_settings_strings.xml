@@ -180,8 +180,8 @@
     <string name="dsp_harmonic_virtual_bass_amount">Virtual Bass量</string>
     <string name="dsp_harmonic_virtual_bass_cutoff">Bass入力ローパス</string>
     <string name="dsp_harmonic_level_match">レベル整合</string>
-    <string name="dsp_speed_title">車速連動オーディオ</string>
-    <string name="dsp_speed_master_switch">車速連動オーディオを有効にする</string>
+    <string name="dsp_speed_title">車速連動音量</string>
+    <string name="dsp_speed_master_switch">車速連動音量を有効にする</string>
     <string name="dsp_speed_master_on_state">車速連動は有効です</string>
     <string name="dsp_speed_master_off_state">車速連動は無効です</string>
     <string name="dsp_speed_volume_switch">車速連動音量</string>
@@ -196,7 +196,7 @@
     <string name="dsp_speed_current_speed">現在の速度: %1$s km/h</string>
     <string name="dsp_speed_no_speed">速度を取得できていません</string>
     <string name="dsp_speed_stopped">停車中</string>
-    <string name="dsp_speed_gains_summary">音量 %1$s dB · 低音 %2$s dB · 中音 %3$s dB · 高音 %4$s dB</string>
+    <string name="dsp_speed_gains_summary">停車時比 +%1$s dB · 出力減衰 %2$s dB（目標）</string>
     <string name="dsp_speed_apply_active">DSPへ適用中</string>
     <string name="dsp_speed_apply_deferred">DSPへの適用を保留中（次の音声トラックで適用）</string>
     <string name="dsp_speed_apply_dsp_off">DSPがOFFのため車速連動は適用されません。DSPをONにすると利用できます。</string>
@@ -209,9 +209,9 @@
     <string name="dsp_speed_preset_strong">強</string>
     <string name="dsp_speed_preset_custom">カスタム</string>
     <string name="dsp_speed_curve_title">補正カーブ</string>
-    <string name="dsp_speed_curve_help">選択した速度ポイントの補正量を編集します。ポイント間は滑らかに補間され、保存済みのEQは変更しません。</string>
+    <string name="dsp_speed_curve_help">音質は変えず、停車時の音量を抑え、加速に合わせて減衰を解除します。通常の音量を停車中に調整してください。GPS喪失時は停車時の音量に戻ります。</string>
     <string name="dsp_speed_point_button">%1$s km/h</string>
-    <string name="dsp_speed_curve_volume">音量補正</string>
+    <string name="dsp_speed_curve_volume">停車時からの音量増加</string>
     <string name="dsp_speed_curve_low">低音補正</string>
     <string name="dsp_speed_curve_mid">中音補正</string>
     <string name="dsp_speed_curve_high">高音補正</string>

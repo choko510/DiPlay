@@ -5015,10 +5015,10 @@ static void test_speed_comp_hot_update_is_fenced_and_bounded(void) {
     assert_true(!dsp_engine_enqueue_hot_update(engine, &update),
         "speed compensation rejects a volume gain above the safe ceiling");
 
-    const dsp_speed_comp_config negative = {1, -1.0, 0.0, 0.0, 0.0};
+    const dsp_speed_comp_config negative = {1, -7.0, 0.0, 0.0, 0.0};
     update = speed_comp_hot_update(11, negative);
     assert_true(!dsp_engine_enqueue_hot_update(engine, &update),
-        "speed compensation rejects a negative gain");
+        "speed compensation rejects excessive attenuation");
 
     const dsp_speed_comp_config valid = {1, 3.0, 2.0, 0.5, 1.3};
     update = speed_comp_hot_update(12, valid);
@@ -5106,6 +5106,24 @@ static void test_speed_comp_update_preserves_user_macro_tone(void) {
     dsp_engine_destroy(engine);
 }
 
+static void test_speed_output_attenuation_is_scalar_and_bounded(void) {
+    dsp_engine *engine = create_speed_comp_test_engine(48000, 2, 512);
+    assert_true(engine != NULL, "output attenuation engine creates");
+    const dsp_speed_comp_config attenuated = {1, -4.0, 0.0, 0.0, 0.0};
+    assert_true(dsp_engine_set_speed_comp_config(engine, &attenuated), "negative volume-only gain accepted");
+    const double expected = pow(10.0, -4.0 / 20.0);
+    assert_near(measure_speed_comp_tone_gain(engine, 60.0, 48000, 2), expected, 0.01, "low tone is attenuated");
+    assert_near(measure_speed_comp_tone_gain(engine, 1000.0, 48000, 2), expected, 0.01, "mid tone is attenuated equally");
+    assert_near(measure_speed_comp_tone_gain(engine, 8000.0, 48000, 2), expected, 0.01, "high tone is attenuated equally");
+    float input[1024], output[1024];
+    for (size_t i = 0; i < 1024; i++) input[i] = i % 2 == 0 ? 0.99f : -0.99f;
+    assert_true(dsp_engine_process(engine, input, 1024, output, 1024, 512, 2) == DSP_STATUS_OK, "near full scale output processes");
+    for (size_t i = 0; i < 1024; i++) assert_near(output[i], (double)input[i] * expected, 0.0001, "scalar attenuation preserves PCM shape");
+    const dsp_speed_comp_config mixed = {1, -4.0, 1.0, 0.0, 0.0};
+    assert_true(!dsp_engine_set_speed_comp_config(engine, &mixed), "mixed attenuation and EQ rejected");
+    dsp_engine_destroy(engine);
+}
+
 int main(void) {
     test_gain_and_meter();
     test_bad_handles_arguments_and_capacities();
@@ -5167,6 +5185,7 @@ int main(void) {
     test_dynamic_bass_graph_detector_uses_raw_input();
     test_dynamic_bass_precedes_compressor_processing();
     test_dynamic_bass_graph_is_block_boundary_invariant();
+    test_speed_output_attenuation_is_scalar_and_bounded();
     test_speed_comp_disabled_is_bit_exact();
     test_speed_comp_hot_update_is_fenced_and_bounded();
     test_speed_comp_ramps_and_keeps_levels_finite();

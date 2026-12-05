@@ -43,7 +43,6 @@ internal class DspSpeedCompensationRuntime(
     context: Context,
     private val publishConfig: (DspSpeedCompensationConfig) -> Unit,
     private val dspEnabledProvider: () -> Boolean,
-    private val autoHeadroomEnabledProvider: () -> Boolean = { true },
     private val nowNanos: () -> Long = SystemClock::elapsedRealtimeNanos,
     private val store: DspSpeedCompensationStore = DspSpeedCompensationStore(context),
     private val sourceFactory: (Context) -> SpeedSource = { GpsSpeedSource(it) },
@@ -57,13 +56,6 @@ internal class DspSpeedCompensationRuntime(
     private val handler = Handler(Looper.getMainLooper())
     private val hostCount = AtomicInteger(0)
     private val running = AtomicBoolean(false)
-    // Auto-headroom reserve must not move while compensation gains are still audible, otherwise
-    // every decay tick would re-apply the preamp (and rebuild the pipeline). Hold the largest
-    // reserve until the layer is exactly neutral, then release it once.
-    private var heldReserveDb = 0.0
-    // Headroom must be audible-neutral for a moment after it is claimed, so the boost cannot ride
-    // on top of the pipeline swap that applies the attenuation.
-    private var reservePrimedAtNanos: Long? = null
     private var sourceSubscribed = false
     private val ticker = object : Runnable {
         override fun run() {
@@ -159,6 +151,7 @@ internal class DspSpeedCompensationRuntime(
             }
             forwardSourceStatus()
             controller.tick(nowNanos())
+            onConfigurationChanged(controller.state())
             return
         }
         if (running.compareAndSet(true, false)) {
@@ -175,7 +168,7 @@ internal class DspSpeedCompensationRuntime(
      */
     private fun updateSourceSubscription() {
         val state = controller.state()
-        val wantsGps = state.settings.active && !state.testMode && state.boostAllowed &&
+        val wantsGps = state.settings.active && !state.testMode &&
             hostCount.get() > 0
         if (wantsGps) {
             if (!sourceSubscribed) {
@@ -197,55 +190,17 @@ internal class DspSpeedCompensationRuntime(
      * switching the feature off never snaps the audio level back instantly.
      */
     private fun keepRunning(): Boolean {
-        syncBoostAllowed()
-        val state = controller.state()
-        armReservePriming(state)
-        syncBoostPrimed()
-        return isLive(state)
+        return isLive(controller.state())
     }
 
     /**
-     * The headroom is applied by a pipeline swap, so the boost is held for a moment afterwards
-     * instead of ramping on top of a swap that is still being applied.
-     */
-    private fun armReservePriming(state: SpeedCompensationState) {
-        if (heldReserveDb > 0.0 || reservePrimedAtNanos != null) return
-        if (!state.boostAllowed || !hasUsableSpeed(state) || !isLive(state)) return
-        reservePrimedAtNanos = nowNanos()
-        controller.setBoostPrimed(false)
-    }
-
-    private fun syncBoostPrimed() {
-        val primedAt = reservePrimedAtNanos ?: return
-        if (nowNanos() - primedAt >= RESERVE_PRIME_NANOS) {
-            reservePrimedAtNanos = null
-            controller.setBoostPrimed(true)
-        }
-    }
-
-    /**
-     * Speed boost adds positive gain at runtime, so it is only allowed while Auto Headroom can
-     * reserve the matching attenuation. Without it the boost would reach the limiter as a
-     * distorted signal that the driver never asked for.
-     */
-    private fun syncBoostAllowed() {
-        controller.setBoostAllowed(autoHeadroomEnabledProvider())
-    }
-
-    /**
-     * The layer may only claim auto-headroom while it can actually drive gains: DSP enabled, a
-     * host (or the test simulation) present, and the feature switched on. Otherwise the layer is
-     * neutral and its reserved headroom is released.
+     * Keep ticking while a host needs the feature or the relative gain is fading.
      */
     private fun isLive(state: SpeedCompensationState): Boolean {
         if (!dspEnabledProvider()) return false
         val hostAvailable = hostCount.get() > 0 || state.testMode
         return (state.settings.active && hostAvailable) || !state.gains.isNeutral
     }
-
-    /** A non-stale speed estimate is required before the layer may claim headroom. */
-    private fun hasUsableSpeed(state: SpeedCompensationState): Boolean =
-        state.speedKmh != null && !state.sourceBlocked
 
     private fun onFix(fix: SpeedFix) {
         controller.onFix(fix)
@@ -262,42 +217,19 @@ internal class DspSpeedCompensationRuntime(
     }
 
     private fun onConfigurationChanged(state: SpeedCompensationState) {
-        val gains = state.gains
-        val live = isLive(state)
-        // Waiting for a fix, a denied permission, or a disabled provider must never attenuate the
-        // user's music: headroom is only claimed once a usable speed can actually drive a boost.
-        val canBoost = live && state.boostAllowed && hasUsableSpeed(state)
-        val requestedReserve = if (canBoost && state.settings.active) state.settings.reservedBoostDb else 0.0
-        val previousReserveDb = heldReserveDb
-        heldReserveDb = if (gains.isNeutral) {
-            requestedReserve
-        } else {
-            maxOf(heldReserveDb, requestedReserve, gains.worstCaseBoostDb)
-        }
-        if (heldReserveDb > 0.0 && previousReserveDb == 0.0 &&
-            reservePrimedAtNanos == null
-        ) {
-            reservePrimedAtNanos = nowNanos()
-            controller.setBoostPrimed(false)
-        } else if (heldReserveDb == 0.0) {
-            reservePrimedAtNanos = null
-        }
-        val reserved = if (canBoost || !gains.isNeutral) heldReserveDb else 0.0
-        publishConfig(
-            DspSpeedCompensationConfig(
-                // Disabled while neutral keeps the stage bit-exact and free of per-frame work.
-                enabled = canBoost || !gains.isNeutral,
-                volumeGainDb = gains.volumeDb.coerceAtMost(DspSpeedCompensationConfig.MAX_VOLUME_GAIN_DB),
-                lowGainDb = gains.lowDb.coerceAtMost(DspSpeedCompensationConfig.MAX_LOW_GAIN_DB),
-                midGainDb = gains.midDb.coerceAtMost(DspSpeedCompensationConfig.MAX_MID_GAIN_DB),
-                highGainDb = gains.highDb.coerceAtMost(DspSpeedCompensationConfig.MAX_HIGH_GAIN_DB),
-                reservedBoostDb = reserved.coerceAtMost(DspSpeedCompensationConfig.MAX_RESERVED_BOOST_DB),
-            ),
-        )
+        // Manual volume is the ceiling. At rest or on GPS loss, use the stopped
+        // listening level. Speed releases attenuation rather than boosting PCM.
+        val active = controller.isStarted() && dspEnabledProvider() && state.settings.active &&
+            (hostCount.get() > 0 || state.testMode)
+        val range = if (active) state.settings.curve.maxVolumeDb else 0.0
+        val attenuation = (range - state.gains.volumeDb).coerceIn(0.0, range)
+        publishConfig(DspSpeedCompensationConfig(
+            enabled = attenuation > 0.0,
+            outputAttenuationDb = attenuation,
+        ))
     }
 
     private companion object {
         const val TICK_INTERVAL_MS = 200L
-        const val RESERVE_PRIME_NANOS = 350_000_000L
     }
 }

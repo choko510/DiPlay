@@ -51,7 +51,7 @@ data class SpeedCompensationState(
 class SpeedCompensationController(
     private val estimator: SpeedEstimator = SpeedEstimator(),
     initialSettings: SpeedCompensationSettings = SpeedCompensationSettings(),
-    private val smoothingTimeConstantSeconds: Double = 0.3,
+    private val smoothingTimeConstantSeconds: Double = 0.45,
     private val minimumEmitIntervalNanos: Long = 150_000_000L,
     private val minimumEmitDeltaDb: Double = 0.05,
     private val onStateChanged: (SpeedCompensationState) -> Unit = {},
@@ -228,7 +228,8 @@ class SpeedCompensationController(
             val becameNeutral = !previous.isNeutral && gains.isNeutral
             val intervalElapsed = lastEmitNanos == Long.MIN_VALUE ||
                 nowNanos - lastEmitNanos >= minimumEmitIntervalNanos
-            changed = becameNeutral || (intervalElapsed && delta >= minimumEmitDeltaDb)
+            val settled = gains == target && gains != lastEmittedGains
+            changed = becameNeutral || (intervalElapsed && (delta >= minimumEmitDeltaDb || settled))
             if (changed) {
                 lastEmitNanos = nowNanos
                 lastEmittedGains = gains
@@ -271,16 +272,14 @@ class SpeedCompensationController(
     }
 
     private fun targetGains(settings: SpeedCompensationSettings, estimate: SpeedEstimate): SpeedCompensationGains {
-        if (!boostAllowed || !boostPrimed || sourceBlocked || !settings.active || !estimate.usable) {
+        if (!boostAllowed || !boostPrimed || (sourceBlocked && testSpeedKmh == null) || !settings.active || !estimate.usable) {
             return SpeedCompensationGains.NEUTRAL
         }
+        if (estimate.stopped) return SpeedCompensationGains.NEUTRAL
         val speed = estimate.speedKmh ?: return SpeedCompensationGains.NEUTRAL
         val curve = settings.curve
         return SpeedCompensationGains(
             volumeDb = if (settings.volumeActive) curve.volumeDbAt(speed) else 0.0,
-            lowDb = if (settings.eqActive) curve.lowDbAt(speed) else 0.0,
-            midDb = if (settings.eqActive) curve.midDbAt(speed) else 0.0,
-            highDb = if (settings.eqActive) curve.highDbAt(speed) else 0.0,
         )
     }
 

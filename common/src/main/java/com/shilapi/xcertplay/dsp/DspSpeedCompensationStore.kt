@@ -38,9 +38,9 @@ internal class DspSpeedCompensationStore(
         return SpeedCompensationSettings(
             masterEnabled = preferences.getBoolean(KEY_MASTER_ENABLED, false),
             volumeEnabled = preferences.getBoolean(KEY_VOLUME_ENABLED, true),
-            eqEnabled = preferences.getBoolean(KEY_EQ_ENABLED, true),
+            eqEnabled = false,
             preset = preset,
-            customCurve = curve,
+            customCurve = curve.volumeOnly(),
         )
     }
 
@@ -49,10 +49,10 @@ internal class DspSpeedCompensationStore(
             .putInt(KEY_SCHEMA, SCHEMA_VERSION)
             .putBoolean(KEY_MASTER_ENABLED, settings.masterEnabled)
             .putBoolean(KEY_VOLUME_ENABLED, settings.volumeEnabled)
-            .putBoolean(KEY_EQ_ENABLED, settings.eqEnabled)
+            .putBoolean(KEY_EQ_ENABLED, false)
             .putString(KEY_PRESET, settings.preset.name)
             .putInt(KEY_POINT_COUNT, settings.customCurve.points.size)
-        settings.customCurve.points.forEachIndexed { index, point ->
+        settings.customCurve.volumeOnly().points.forEachIndexed { index, point ->
             editor.putLong("${KEY_POINT_PREFIX}${index}_speed", point.speedKmh.toRawBits())
             editor.putLong("${KEY_POINT_PREFIX}${index}_volume", point.volumeDb.toRawBits())
             editor.putLong("${KEY_POINT_PREFIX}${index}_low", point.lowDb.toRawBits())

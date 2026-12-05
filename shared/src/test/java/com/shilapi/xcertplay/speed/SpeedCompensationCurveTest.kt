@@ -10,24 +10,24 @@ class SpeedCompensationCurveTest {
     fun standardCurveInterpolatesTheDocumentedPointsLinearly() {
         val curve = SpeedCompensationCurve.STANDARD
         assertEquals(0.0, curve.volumeDbAt(0.0), 1e-9)
-        assertEquals(0.7, curve.volumeDbAt(30.0), 1e-9)
-        assertEquals(1.5, curve.volumeDbAt(60.0), 1e-9)
-        assertEquals(2.6, curve.volumeDbAt(100.0), 1e-9)
-        assertEquals(3.0, curve.volumeDbAt(120.0), 1e-9)
+        assertEquals(0.8, curve.volumeDbAt(30.0), 1e-9)
+        assertEquals(2.0, curve.volumeDbAt(60.0), 1e-9)
+        assertEquals(3.5, curve.volumeDbAt(100.0), 1e-9)
+        assertEquals(4.0, curve.volumeDbAt(120.0), 1e-9)
 
-        assertEquals(1.1, curve.volumeDbAt(45.0), 1e-9)
-        assertEquals(2.05, curve.volumeDbAt(80.0), 1e-9)
-        assertEquals(0.65, curve.lowDbAt(45.0), 1e-9)
-        assertEquals(0.1, curve.midDbAt(45.0), 1e-9)
-        assertEquals(0.35, curve.highDbAt(45.0), 1e-9)
+        assertEquals(1.4, curve.volumeDbAt(45.0), 1e-9)
+        assertEquals(2.75, curve.volumeDbAt(80.0), 1e-9)
+        assertEquals(0.0, curve.lowDbAt(45.0), 1e-9)
+        assertEquals(0.0, curve.midDbAt(45.0), 1e-9)
+        assertEquals(0.0, curve.highDbAt(45.0), 1e-9)
     }
 
     @Test
     fun speedsAboveTheLastPointClampInsteadOfExtrapolating() {
         val curve = SpeedCompensationCurve.STANDARD
         assertEquals(3.0, curve.volumeDbAt(120.0), 1e-9)
-        assertEquals(3.0, curve.volumeDbAt(200.0), 1e-9)
-        assertEquals(2.0, curve.lowDbAt(240.0), 1e-9)
+        assertEquals(4.0, curve.volumeDbAt(200.0), 1e-9)
+        assertEquals(0.0, curve.lowDbAt(240.0), 1e-9)
         // Negative or NaN inputs fall back to the neutral origin instead of throwing.
         assertEquals(0.0, curve.volumeDbAt(-5.0), 1e-9)
         assertEquals(0.0, curve.volumeDbAt(Double.NaN), 1e-9)
@@ -74,11 +74,11 @@ class SpeedCompensationCurveTest {
     @Test
     fun presetsScaleTheStandardCurveWithinTheSafetyCeilings() {
         assertEquals(0.0, SpeedCompensationSettings.ofPreset(SpeedCompensationPreset.OFF).curve.volumeDbAt(120.0), 1e-9)
-        assertEquals(1.5, SpeedCompensationSettings.ofPreset(SpeedCompensationPreset.WEAK).curve.volumeDbAt(120.0), 1e-9)
-        assertEquals(3.0, SpeedCompensationSettings.ofPreset(SpeedCompensationPreset.STANDARD).curve.volumeDbAt(120.0), 1e-9)
+        assertEquals(2.0, SpeedCompensationSettings.ofPreset(SpeedCompensationPreset.WEAK).curve.volumeDbAt(120.0), 1e-9)
+        assertEquals(4.0, SpeedCompensationSettings.ofPreset(SpeedCompensationPreset.STANDARD).curve.volumeDbAt(120.0), 1e-9)
         val strong = SpeedCompensationSettings.ofPreset(SpeedCompensationPreset.STRONG)
-        assertEquals(4.2, strong.curve.volumeDbAt(120.0), 1e-9)
-        assertEquals(2.8, strong.curve.lowDbAt(120.0), 1e-9)
+        assertEquals(5.6, strong.curve.volumeDbAt(120.0), 1e-9)
+        assertEquals(0.0, strong.curve.lowDbAt(120.0), 1e-9)
         assertTrue(strong.curve.maxVolumeDb <= SpeedCurvePoint.MAX_VOLUME_DB)
         assertTrue(strong.curve.maxLowDb <= SpeedCurvePoint.MAX_LOW_DB)
         assertTrue(strong.curve.maxMidDb <= SpeedCurvePoint.MAX_MID_DB)
@@ -86,7 +86,7 @@ class SpeedCompensationCurveTest {
     }
 
     @Test
-    fun settingsGateVolumeAndEqIndependentlyAndReserveOnlyTheActiveLayers() {
+    fun settingsIgnoreLegacyEqAndUseOnlyTheVolumeRange() {
         val settings = SpeedCompensationSettings(
             masterEnabled = true,
             volumeEnabled = true,
@@ -94,13 +94,13 @@ class SpeedCompensationCurveTest {
             preset = SpeedCompensationPreset.STANDARD,
         )
         assertTrue(settings.volumeActive)
-        assertTrue(settings.eqActive)
-        assertEquals(3.0 + 2.0 + 0.5 + 1.3, settings.reservedBoostDb, 1e-9)
+        assertFalse(settings.eqActive)
+        assertEquals(4.0, settings.reservedBoostDb, 1e-9)
 
         val volumeOnly = settings.copy(eqEnabled = false)
         assertTrue(volumeOnly.volumeActive)
         assertFalse(volumeOnly.eqActive)
-        assertEquals(3.0, volumeOnly.reservedBoostDb, 1e-9)
+        assertEquals(4.0, volumeOnly.reservedBoostDb, 1e-9)
 
         val disabled = settings.copy(masterEnabled = false)
         assertFalse(disabled.active)
@@ -131,6 +131,6 @@ class SpeedCompensationCurveTest {
             .withPreset(SpeedCompensationPreset.STRONG)
         assertEquals(SpeedCompensationPreset.STRONG, settings.preset)
         assertEquals(custom, settings.customCurve)
-        assertEquals(4.2, settings.curve.volumeDbAt(120.0), 1e-9)
+        assertEquals(5.6, settings.curve.volumeDbAt(120.0), 1e-9)
     }
 }

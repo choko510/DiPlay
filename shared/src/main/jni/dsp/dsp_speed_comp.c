@@ -5,6 +5,7 @@
 #include <string.h>
 
 #define DSP_SPEED_COMP_RAMP_MS 40.0
+#define DSP_SPEED_COMP_ATTENUATION_RAMP_MS 250.0
 #define DSP_SPEED_COMP_RAMP_MIN_FRAMES 1
 #define DSP_SPEED_COMP_MAX_VOLUME_DB 6.0
 #define DSP_SPEED_COMP_MAX_LOW_DB 6.0
@@ -23,7 +24,9 @@ static double db_to_linear(double db) {
 
 int dsp_speed_comp_config_is_valid(const dsp_speed_comp_config *config) {
     return config != NULL && (config->enabled == 0 || config->enabled == 1) &&
-        isfinite(config->volume_gain_db) && config->volume_gain_db >= 0.0 &&
+        isfinite(config->volume_gain_db) && config->volume_gain_db >= -DSP_SPEED_COMP_MAX_VOLUME_DB &&
+        (config->volume_gain_db >= 0.0 || (config->low_gain_db == 0.0 &&
+            config->mid_gain_db == 0.0 && config->high_gain_db == 0.0)) &&
         config->volume_gain_db <= DSP_SPEED_COMP_MAX_VOLUME_DB &&
         isfinite(config->low_gain_db) && config->low_gain_db >= 0.0 &&
         config->low_gain_db <= DSP_SPEED_COMP_MAX_LOW_DB &&
@@ -41,8 +44,15 @@ int dsp_speed_comp_is_neutral(const dsp_speed_comp *comp) {
             comp->current_high_gain == 1.0);
 }
 
-static int ramp_frames_for_rate(int sample_rate) {
-    const int frames = (int)llround((double)sample_rate * DSP_SPEED_COMP_RAMP_MS / 1000.0);
+int dsp_speed_comp_is_attenuation_only(const dsp_speed_comp *comp) {
+    return comp != NULL && comp->current_volume_gain <= 1.0 && comp->target_volume_gain <= 1.0 &&
+        comp->current_low_gain == 1.0 && comp->target_low_gain == 1.0 &&
+        comp->current_mid_gain == 1.0 && comp->target_mid_gain == 1.0 &&
+        comp->current_high_gain == 1.0 && comp->target_high_gain == 1.0;
+}
+
+static int ramp_frames_for_rate(int sample_rate, double ramp_ms) {
+    const int frames = (int)llround((double)sample_rate * ramp_ms / 1000.0);
     return frames < DSP_SPEED_COMP_RAMP_MIN_FRAMES ? DSP_SPEED_COMP_RAMP_MIN_FRAMES : frames;
 }
 
@@ -120,7 +130,8 @@ int dsp_speed_comp_apply_hot(dsp_speed_comp *comp, const dsp_speed_comp_config *
     }
     if (config->enabled) comp->enabled = 1;
     set_targets(comp, config);
-    comp->ramp_frames_remaining = ramp_frames_for_rate(comp->sample_rate);
+    comp->ramp_frames_remaining = ramp_frames_for_rate(comp->sample_rate,
+        dsp_speed_comp_is_attenuation_only(comp) ? DSP_SPEED_COMP_ATTENUATION_RAMP_MS : DSP_SPEED_COMP_RAMP_MS);
     const double frames = (double)comp->ramp_frames_remaining;
     comp->volume_step = (comp->target_volume_gain - comp->current_volume_gain) / frames;
     comp->low_step = (comp->target_low_gain - comp->current_low_gain) / frames;
@@ -142,6 +153,14 @@ void dsp_speed_comp_process_frame(dsp_speed_comp *comp, float *left, float *righ
             snap_to_targets(comp);
             if (!comp->target_enabled) comp->enabled = 0;
         }
+    }
+
+    // Production speed volume is a scalar after the limiter, without band filters.
+    if (dsp_speed_comp_is_attenuation_only(comp)) {
+        if (comp->current_volume_gain == 1.0) return;
+        *left = (float)((double)*left * comp->current_volume_gain);
+        if (channels == 2 && right != NULL) *right = (float)((double)*right * comp->current_volume_gain);
+        return;
     }
 
     // Keep the band split filters warm even while the gains are neutral so that the next

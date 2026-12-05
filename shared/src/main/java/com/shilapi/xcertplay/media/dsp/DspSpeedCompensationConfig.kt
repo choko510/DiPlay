@@ -16,24 +16,29 @@ data class DspSpeedCompensationConfig(
     val midGainDb: Double = 0.0,
     val highGainDb: Double = 0.0,
     val reservedBoostDb: Double = 0.0,
+    /** Post-limiter attenuation, exclusive of legacy positive gain. */
+    val outputAttenuationDb: Double = 0.0,
 ) {
     init {
         require(volumeGainDb.isFinite() && volumeGainDb in 0.0..MAX_VOLUME_GAIN_DB)
         require(lowGainDb.isFinite() && lowGainDb in 0.0..MAX_LOW_GAIN_DB)
         require(midGainDb.isFinite() && midGainDb in 0.0..MAX_MID_GAIN_DB)
         require(highGainDb.isFinite() && highGainDb in 0.0..MAX_HIGH_GAIN_DB)
+        require(outputAttenuationDb.isFinite() && outputAttenuationDb in 0.0..MAX_VOLUME_GAIN_DB)
+        require(outputAttenuationDb == 0.0 || (enabled && volumeGainDb == 0.0 && lowGainDb == 0.0 &&
+            midGainDb == 0.0 && highGainDb == 0.0 && reservedBoostDb == 0.0))
         require(reservedBoostDb.isFinite() && reservedBoostDb in 0.0..MAX_RESERVED_BOOST_DB)
     }
 
     val isNeutral: Boolean
-        get() = volumeGainDb == 0.0 && lowGainDb == 0.0 && midGainDb == 0.0 && highGainDb == 0.0
+        get() = outputAttenuationDb == 0.0 && volumeGainDb == 0.0 && lowGainDb == 0.0 && midGainDb == 0.0 && highGainDb == 0.0
 
     val active: Boolean get() = enabled || !isNeutral
 
     /** Native payload: [enabled, volume, low, mid, high]. */
     fun nativeValues(): DoubleArray = doubleArrayOf(
         if (enabled) 1.0 else 0.0,
-        volumeGainDb,
+        if (outputAttenuationDb > 0.0) -outputAttenuationDb else volumeGainDb,
         lowGainDb,
         midGainDb,
         highGainDb,

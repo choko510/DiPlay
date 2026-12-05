@@ -71,6 +71,15 @@ data class SpeedCompensationCurve(val points: List<SpeedCurvePoint>) {
 
     fun scaledBy(factor: Double): SpeedCompensationCurve = scale(factor)
 
+    /** Migrate draft-era EQ curves to a monotonic, volume-only curve. */
+    fun volumeOnly(): SpeedCompensationCurve {
+        var previous = 0.0
+        return SpeedCompensationCurve(points.mapIndexed { index, point ->
+            previous = if (index == 0) 0.0 else maxOf(previous, point.volumeDb)
+            point.copy(volumeDb = previous, lowDb = 0.0, midDb = 0.0, highDb = 0.0)
+        })
+    }
+
     fun withPoint(index: Int, speedKmh: Double, volumeDb: Double, lowDb: Double, midDb: Double, highDb: Double): SpeedCompensationCurve {
         require(index in points.indices) { "SPEED_CURVE_INDEX: $index out of range" }
         val updated = points.toMutableList()
@@ -143,10 +152,10 @@ data class SpeedCompensationCurve(val points: List<SpeedCurvePoint>) {
         val STANDARD = SpeedCompensationCurve(
             listOf(
                 SpeedCurvePoint(0.0, volumeDb = 0.0, lowDb = 0.0, midDb = 0.0, highDb = 0.0),
-                SpeedCurvePoint(30.0, volumeDb = 0.7, lowDb = 0.4, midDb = 0.0, highDb = 0.2),
-                SpeedCurvePoint(60.0, volumeDb = 1.5, lowDb = 0.9, midDb = 0.2, highDb = 0.5),
-                SpeedCurvePoint(100.0, volumeDb = 2.6, lowDb = 1.6, midDb = 0.4, highDb = 1.0),
-                SpeedCurvePoint(120.0, volumeDb = 3.0, lowDb = 2.0, midDb = 0.5, highDb = 1.3),
+                SpeedCurvePoint(30.0, volumeDb = 0.8, lowDb = 0.0, midDb = 0.0, highDb = 0.0),
+                SpeedCurvePoint(60.0, volumeDb = 2.0, lowDb = 0.0, midDb = 0.0, highDb = 0.0),
+                SpeedCurvePoint(100.0, volumeDb = 3.5, lowDb = 0.0, midDb = 0.0, highDb = 0.0),
+                SpeedCurvePoint(120.0, volumeDb = 4.0, lowDb = 0.0, midDb = 0.0, highDb = 0.0),
             ),
         )
     }

@@ -61,5 +61,6 @@ void dsp_speed_comp_reset(dsp_speed_comp *comp);
 void dsp_speed_comp_flush_denormals(dsp_speed_comp *comp);
 
 int dsp_speed_comp_is_neutral(const dsp_speed_comp *comp);
+int dsp_speed_comp_is_attenuation_only(const dsp_speed_comp *comp);
 
 #endif

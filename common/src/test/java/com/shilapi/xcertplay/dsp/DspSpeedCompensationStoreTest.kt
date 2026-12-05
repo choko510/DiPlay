@@ -48,7 +48,7 @@ class DspSpeedCompensationStoreTest {
             customCurve = customCurve,
         )
         store.save(settings)
-        assertEquals(settings, DspSpeedCompensationStore(context).load())
+        assertEquals(settings.copy(eqEnabled = false, customCurve = customCurve.volumeOnly()), DspSpeedCompensationStore(context).load())
     }
 
     @Test

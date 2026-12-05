@@ -67,8 +67,10 @@ internal fun DspSpeedCompensationPane(
     val point = curve.points[pointIndex]
     val testMode = state.status.state.testMode
 
-    fun updatePoint(speedKmh: Double, volume: Double, low: Double, mid: Double, high: Double) {
-        val updated = curve.withPoint(pointIndex, speedKmh, volume, low, mid, high)
+    fun updatePoint(volume: Double) {
+        val minimum = curve.points.getOrNull(pointIndex - 1)?.volumeDb ?: 0.0
+        val maximum = curve.points.getOrNull(pointIndex + 1)?.volumeDb ?: SpeedCurvePoint.MAX_VOLUME_DB
+        val updated = curve.withPoint(pointIndex, point.speedKmh, volume.coerceIn(minimum, maximum), 0.0, 0.0, 0.0)
         onSettingsChange(settings.withCustomCurve(updated))
     }
 
@@ -122,9 +124,7 @@ internal fun DspSpeedCompensationPane(
             stringResource(
                 R.string.dsp_speed_gains_summary,
                 formatDecimal(speedState.gains.volumeDb),
-                formatDecimal(speedState.gains.lowDb),
-                formatDecimal(speedState.gains.midDb),
-                formatDecimal(speedState.gains.highDb),
+                formatDecimal(if (settings.active) (curve.maxVolumeDb - speedState.gains.volumeDb).coerceIn(0.0, curve.maxVolumeDb) else 0.0),
             ),
         )
         if (state.status.locationPermissionGranted) {
@@ -147,18 +147,6 @@ internal fun DspSpeedCompensationPane(
                 },
             )
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.dsp_speed_eq_switch), modifier = Modifier.weight(1f))
-            Switch(
-                checked = settings.eqEnabled,
-                enabled = enabled,
-                onCheckedChange = { checked ->
-                    onSettingsChange(settings.copy(eqEnabled = checked))
-                    onSettingsChangeFinished()
-                },
-            )
-        }
-
         Text(stringResource(R.string.dsp_speed_preset))
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -188,13 +176,6 @@ internal fun DspSpeedCompensationPane(
         }
 
         Text(stringResource(R.string.dsp_speed_curve_title), style = MaterialTheme.typography.titleSmall)
-        if (settings.active && !state.autoHeadroomEnabled) {
-            Text(
-                stringResource(R.string.dsp_speed_headroom_off_warning),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
         Text(stringResource(R.string.dsp_speed_curve_help), style = MaterialTheme.typography.bodySmall)
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -213,35 +194,10 @@ internal fun DspSpeedCompensationPane(
             label = stringResource(R.string.dsp_speed_curve_volume),
             value = point.volumeDb,
             max = SpeedCurvePoint.MAX_VOLUME_DB,
-            enabled = enabled,
-            onValueChange = { updatePoint(point.speedKmh, it, point.lowDb, point.midDb, point.highDb) },
+            enabled = enabled && pointIndex != 0,
+            onValueChange = { updatePoint(it) },
             onValueChangeFinished = onSettingsChangeFinished,
         )
-        CurveSlider(
-            label = stringResource(R.string.dsp_speed_curve_low),
-            value = point.lowDb,
-            max = SpeedCurvePoint.MAX_LOW_DB,
-            enabled = enabled,
-            onValueChange = { updatePoint(point.speedKmh, point.volumeDb, it, point.midDb, point.highDb) },
-            onValueChangeFinished = onSettingsChangeFinished,
-        )
-        CurveSlider(
-            label = stringResource(R.string.dsp_speed_curve_mid),
-            value = point.midDb,
-            max = SpeedCurvePoint.MAX_MID_DB,
-            enabled = enabled,
-            onValueChange = { updatePoint(point.speedKmh, point.volumeDb, point.lowDb, it, point.highDb) },
-            onValueChangeFinished = onSettingsChangeFinished,
-        )
-        CurveSlider(
-            label = stringResource(R.string.dsp_speed_curve_high),
-            value = point.highDb,
-            max = SpeedCurvePoint.MAX_HIGH_DB,
-            enabled = enabled,
-            onValueChange = { updatePoint(point.speedKmh, point.volumeDb, point.lowDb, point.midDb, it) },
-            onValueChangeFinished = onSettingsChangeFinished,
-        )
-
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.dsp_speed_test_mode), modifier = Modifier.weight(1f))
             Switch(

@@ -61,12 +61,12 @@ class SpeedCompensationControllerTest {
         harness.enableStandard()
         harness.drive(60.0, ticks = 20)
         val gains = harness.controller.state().gains
-        assertEquals(1.5, gains.volumeDb, 0.02)
-        assertEquals(0.9, gains.lowDb, 0.02)
-        assertEquals(0.2, gains.midDb, 0.02)
-        assertEquals(0.5, gains.highDb, 0.02)
-        assertTrue(harness.published.all { it.gains.volumeDb <= 1.5 + 1e-9 })
-        assertTrue(harness.published.all { it.gains.lowDb <= 0.9 + 1e-9 })
+        assertEquals(2.0, gains.volumeDb, 0.02)
+        assertEquals(0.0, gains.lowDb, 0.02)
+        assertEquals(0.0, gains.midDb, 0.02)
+        assertEquals(0.0, gains.highDb, 0.02)
+        assertTrue(harness.published.all { it.gains.volumeDb <= 2.0 + 1e-9 })
+        assertTrue(harness.published.all { it.gains.lowDb == 0.0 })
 
         // A settled speed must not keep publishing DSP config updates.
         val countAtRest = harness.published.size
@@ -129,7 +129,7 @@ class SpeedCompensationControllerTest {
         harness.controller.tick(harness.now)
         // The stale estimate decays the gain smoothly instead of dropping it in one step.
         val decaying = harness.controller.state().gains.volumeDb
-        assertTrue(decaying in 0.0..<1.5)
+        assertTrue(decaying in 0.0..<3.5)
         repeat(40) {
             harness.now += tick
             harness.controller.tick(harness.now)
@@ -157,12 +157,12 @@ class SpeedCompensationControllerTest {
         harness.controller.tick(harness.now)
         val firstStep = harness.controller.state().gains.volumeDb
         assertTrue(firstStep > 0.0)
-        assertTrue(firstStep < 2.6)
+        assertTrue(firstStep < 3.5)
         harness.controller.stop()
     }
 
     @Test
-    fun volumeAndEqLayersCanBeDisabledIndependently() {
+    fun legacyEqToggleCannotEnableBandBoost() {
         val harness = newHarness()
         harness.controller.updateSettings(
             SpeedCompensationSettings(
@@ -175,7 +175,7 @@ class SpeedCompensationControllerTest {
         harness.drive(120.0, ticks = 20)
         val eqOnly = harness.controller.state().gains
         assertEquals(0.0, eqOnly.volumeDb, 0.0)
-        assertTrue(eqOnly.lowDb > 1.5)
+        assertTrue(eqOnly.isNeutral)
 
         harness.controller.updateSettings(
             SpeedCompensationSettings(
@@ -187,7 +187,7 @@ class SpeedCompensationControllerTest {
         )
         harness.drive(120.0, ticks = 20)
         val volumeOnly = harness.controller.state().gains
-        assertEquals(3.0, volumeOnly.volumeDb, 0.02)
+        assertEquals(4.0, volumeOnly.volumeDb, 0.02)
         assertEquals(0.0, volumeOnly.lowDb, 0.0)
         assertEquals(0.0, volumeOnly.midDb, 0.0)
         assertEquals(0.0, volumeOnly.highDb, 0.0)
@@ -222,7 +222,7 @@ class SpeedCompensationControllerTest {
         val state = harness.controller.state()
         assertTrue(state.testMode)
         assertFalse(state.stale)
-        assertEquals(2.6, state.gains.volumeDb, 0.02)
+        assertEquals(3.5, state.gains.volumeDb, 0.02)
 
         harness.controller.setTestSpeed(null)
         harness.coast(ticks = 40)

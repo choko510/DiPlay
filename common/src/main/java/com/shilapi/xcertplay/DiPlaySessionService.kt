@@ -6,7 +6,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -16,10 +19,46 @@ import com.shilapi.xcertplay.shared.AppLanguage
 
 /** Keeps an explicitly started connection alive when another car app is in the foreground. */
 class DiPlaySessionService : Service() {
+    private var screenReceiver: BroadcastReceiver? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        // SCREEN_ON cannot be declared in the manifest. Register only while a session is alive so
+        // an ACC-on wake can re-request display without introducing another resident service.
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                when (intent.action) {
+                    Intent.ACTION_SCREEN_ON -> AutoDisplayDispatcher.onVehicleWake(context)
+                    Intent.ACTION_SCREEN_OFF -> AutoDisplayDispatcher.onScreenOff()
+                }
+            }
+        }
+        screenReceiver = receiver
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(receiver, filter)
+        }
+    }
+
+    override fun onDestroy() {
+        screenReceiver?.let { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+        }
+        screenReceiver = null
+        super.onDestroy()
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             AutoConnectCoordinator.shared.onUserDisconnect()
+            AutoDisplayDispatcher.onUserDisconnect(this)
             CarPlayBackgroundSession.stop()
             stopSelf()
             return START_NOT_STICKY
@@ -63,6 +102,7 @@ class DiPlaySessionService : Service() {
     }
     override fun onTaskRemoved(rootIntent: Intent?) {
         AutoConnectCoordinator.shared.onUserDisconnect()
+        AutoDisplayDispatcher.onUserDisconnect(this)
         CarPlayBackgroundSession.stop()
         stopSelf()
     }

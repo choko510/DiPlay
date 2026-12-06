@@ -174,6 +174,17 @@ class DiPlayActivity : ComponentActivity() {
             }
         autoConnectPending = savedInstanceState?.getBoolean(STATE_AUTO_CONNECT_PENDING)
             ?: autoConnectEligible()
+        if (savedInstanceState == null) {
+            if (intent.getStringExtra("page") != null) {
+                AutoDisplayDispatcher.onInternalNavigation()
+            } else {
+                when (autoConnectLaunchSource) {
+                    AutoConnectSource.BOOT -> AutoDisplayDispatcher.onVehicleStart()
+                    AutoConnectSource.APP_LAUNCH -> AutoDisplayDispatcher.onNewUserLaunch()
+                    else -> Unit
+                }
+            }
+        }
         pendingNotificationAutoRequest = savedInstanceState?.getBoolean(STATE_NOTIFICATION_AUTO_REQUEST) ?: false
         notificationTransport = savedInstanceState?.getBoolean(STATE_NOTIFICATION_TRANSPORT) ?: notificationTransport
         pendingWireless = savedInstanceState?.getBoolean(STATE_PENDING_WIRELESS) ?: false
@@ -198,10 +209,14 @@ class DiPlayActivity : ComponentActivity() {
                 when {
                     returnToMenu && page == "settings" -> finish()
                     page != "home" -> {
-                        page = if (returnToMenu) "settings" else "home"
-                        render()
+                        showInternalPage(if (returnToMenu) "settings" else "home")
                     }
-                    else -> { isEnabled = false; onBackPressedDispatcher.onBackPressed(); isEnabled = true }
+                    else -> {
+                        AutoDisplayDispatcher.onUserLeftApp()
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
                 }
             }
         })
@@ -220,6 +235,11 @@ class DiPlayActivity : ComponentActivity() {
             AutoConnectSource.BOOT
         } else {
             AutoConnectSource.NEW_INTENT
+        }
+        when {
+            autoConnectLaunchSource == AutoConnectSource.BOOT -> AutoDisplayDispatcher.onVehicleStart()
+            intent.action == Intent.ACTION_MAIN -> AutoDisplayDispatcher.onNewUserLaunch()
+            intent.getStringExtra("page") != null -> AutoDisplayDispatcher.onInternalNavigation()
         }
         if (pendingUsbLaunchFromNotification) {
             handler.post {
@@ -286,11 +306,13 @@ class DiPlayActivity : ComponentActivity() {
         header.addView(ImageView(this).apply { setImageResource(R.drawable.ic_carplay); contentDescription = getString(R.string.ui_carplay_icon) }, LinearLayout.LayoutParams(dp(36), dp(36)))
         header.addView(label("DiPlay", 26, TEXT, true).apply { setPadding(dp(12), 0, 0, 0) }, LinearLayout.LayoutParams(0, dp(56), 1f))
         header.addView(button(getString(if (page == "home") R.string.ui_car_home else R.string.ui_back), false) {
-            if (page == "home") startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
-            else if (returnToMenu && page == "settings") finish()
-            else {
-                page = if (returnToMenu) "settings" else "home"
-                render()
+            if (page == "home") {
+                AutoDisplayDispatcher.onUserLeftApp()
+                startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
+            } else if (returnToMenu && page == "settings") {
+                finish()
+            } else {
+                showInternalPage(if (returnToMenu) "settings" else "home")
             }
         }, LinearLayout.LayoutParams(dp(130), dp(56)))
         content.addView(header)
@@ -316,8 +338,12 @@ class DiPlayActivity : ComponentActivity() {
         status = label(getString(R.string.ui_status_ready), 24, TEXT, true).apply { setPadding(0, dp(10), 0, dp(16)) }
         card.addView(status)
         connectButton = button(getString(R.string.ui_connect_phone), true) {
-            if (CarPlayBackgroundSession.hasSession()) openProjection()
-            else connect(true)
+            if (CarPlayBackgroundSession.hasSession()) {
+                AutoDisplayDispatcher.onDisplaySuperseded()
+                openProjection()
+            } else {
+                connect(true)
+            }
         }
         card.addView(connectButton, matchButton())
         card.addView(label(getString(R.string.ui_pairing_instructions), 15, MUTED).apply { setPadding(0, dp(14), 0, 0) })
@@ -329,6 +355,7 @@ class DiPlayActivity : ComponentActivity() {
         disconnectButton = button(getString(R.string.ui_disconnect), false) {
             disconnectButton?.isEnabled = false
             autoConnect.onUserDisconnect()
+            AutoDisplayDispatcher.onUserDisconnect(this)
             CarPlayBackgroundSession.stop { runOnUiThread { refreshStatus() } }
         }.apply { visibility = View.GONE }
         card.addView(disconnectButton, matchButton(10, 56))
@@ -344,7 +371,7 @@ class DiPlayActivity : ComponentActivity() {
         }
         right.addView(button(getString(R.string.ui_connect_usb), false) { connect(false) }, matchButton())
         right.addView(label(getString(R.string.ui_usb_instructions), 14, MUTED).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(10), dp(8), dp(24)) })
-        right.addView(button(getString(R.string.ui_settings), false) { page = "settings"; render() }, matchButton())
+        right.addView(button(getString(R.string.ui_settings), false) { showInternalPage("settings") }, matchButton())
         right.addView(label(getString(R.string.ui_settings_teaser), 14, MUTED).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(24)) })
         right.addView(label(getString(R.string.ui_public_preview_version, version()), 12, MUTED).apply { letterSpacing = .08f })
         if (wide) {
@@ -372,6 +399,12 @@ class DiPlayActivity : ComponentActivity() {
         content.addView(body)
     }
 
+    private fun showInternalPage(next: String) {
+        if (next != "home") AutoDisplayDispatcher.onInternalNavigation()
+        page = next
+        render()
+    }
+
     private fun settings(content: LinearLayout) {
         content.addView(label(getString(R.string.ui_settings_title), 34, TEXT, true))
         content.addView(label(getString(R.string.ui_settings_description), 17, MUTED).apply { setPadding(0, dp(8), 0, dp(24)) })
@@ -389,8 +422,13 @@ class DiPlayActivity : ComponentActivity() {
             toggle(card, getString(R.string.ui_connect_on_open), getString(R.string.ui_connect_on_open_description), DiPlayPreferences.autoConnect(this)) {
                 DiPlayPreferences.saveAutoConnect(this, it)
                 if (!it) autoConnect.onAutoConnectDisabled()
+                AutoDisplayDispatcher.onSettingsChanged(this)
             }
             toggle(card, getString(R.string.ui_start_with_car), getString(R.string.ui_start_with_car_description), AirPlayPersistence.loadAutoStartOnBoot(this)) { AirPlayPersistence.saveAutoStartOnBoot(this, it) }
+            toggle(card, getString(R.string.ui_show_carplay_on_auto), getString(R.string.ui_show_carplay_on_auto_description), DiPlayPreferences.autoShowCarPlay(this)) {
+                DiPlayPreferences.saveAutoShowCarPlay(this, it)
+                AutoDisplayDispatcher.onSettingsChanged(this)
+            }
             iphoneUsbAutoLaunchControl(card)
             card.addView(button(getString(R.string.ui_choose_iphone_named, DiPlayPreferences.phoneName(this)), false) { choosePhone() }, matchButton(12, 60))
         }
@@ -418,7 +456,7 @@ class DiPlayActivity : ComponentActivity() {
             card.addView(button(getString(R.string.ui_wireless_help), false) { wirelessHelp() }, matchButton(10, 60))
         }
         section(content, getString(R.string.ui_about_diagnostics)) { card ->
-            card.addView(button(getString(R.string.ui_about_diplay), false) { page = "about"; render() }, matchButton(0, 60))
+            card.addView(button(getString(R.string.ui_about_diplay), false) { showInternalPage("about") }, matchButton(0, 60))
             if (NcmDiagnosticProfileStore.isDebuggable(this)) {
                 val profileLabels = mapOf(
                     NcmDiagnosticProfile.AUTO to R.string.host_ncm_profile_current,
@@ -685,6 +723,14 @@ class DiPlayActivity : ComponentActivity() {
         handleAutoConnectOutcome(autoConnect.retryDue(currentAutoConnectConditions()))
     }
 
+    private fun autoDisplaySource(): AutoDisplaySource = when {
+        autoConnectLaunchSource == AutoConnectSource.BOOT -> AutoDisplaySource.BOOT
+        autoConnectLaunchSource == AutoConnectSource.NEW_INTENT &&
+            intent.action == Intent.ACTION_MAIN -> AutoDisplaySource.APP_LAUNCH
+        autoConnectLaunchSource == AutoConnectSource.NEW_INTENT -> AutoDisplaySource.AUTO_CONNECT
+        else -> AutoDisplaySource.APP_LAUNCH
+    }
+
     private fun handleAutoConnectOutcome(outcome: AutoConnectOutcome) {
         when (outcome) {
             is AutoConnectOutcome.Start ->
@@ -695,12 +741,16 @@ class DiPlayActivity : ComponentActivity() {
                 )
             is AutoConnectOutcome.RetryScheduled ->
                 scheduleAutoConnectRetry(outcome.delayMillis)
-            is AutoConnectOutcome.Skip -> {
-                if (outcome.reason == AutoConnectSkipReason.RETRY_NOT_DUE && outcome.retryAtMillis != null) {
+            is AutoConnectOutcome.Skip -> when (outcome.reason) {
+                AutoConnectSkipReason.SESSION_EXISTS,
+                AutoConnectSkipReason.SESSION_TRANSITIONING,
+                -> AutoDisplayDispatcher.showExistingSession(this, autoConnectLaunchKey, autoDisplaySource())
+                AutoConnectSkipReason.RETRY_NOT_DUE -> outcome.retryAtMillis?.let { retryAtMillis ->
                     scheduleAutoConnectRetry(
-                        (outcome.retryAtMillis - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(1L),
+                        (retryAtMillis - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(1L),
                     )
                 }
+                else -> Unit
             }
             is AutoConnectOutcome.Exhausted -> toast(getString(R.string.ui_carplay_launch_failed))
             is AutoConnectOutcome.Blocked,
@@ -841,6 +891,7 @@ class DiPlayActivity : ComponentActivity() {
     // BYD shows that screen as a dialog and closes it unless its own settings or the car home screen is on top,
     // so the home screen goes first.
     private fun openCarWifiSettings() {
+        AutoDisplayDispatcher.onExternalScreen()
         val hotspot = Intent("com.android.settings.WIFI_TETHER_SETTINGS")
         val target = packageManager.resolveActivity(hotspot, 0)?.activityInfo?.packageName
         if (target == null) {
@@ -980,7 +1031,10 @@ class DiPlayActivity : ComponentActivity() {
             Log.i(TAG, "AUTO_CONNECT decision=SKIP reason=REQUEST_SUPERSEDED")
             return
         }
-        if (!autoRequest) autoConnect.onExplicitConnect()
+        if (!autoRequest) {
+            autoConnect.onExplicitConnect()
+            AutoDisplayDispatcher.onDisplaySuperseded()
+        }
         if (setupError != null) { toast(setupError!!); return }
         if (wireless && carHotspotOff()) { carHotspotOffDialog(autoRequest, autoGeneration); return }
         if (wireless && DiPlayPreferences.phoneAddress(this) == null) {
@@ -1000,22 +1054,32 @@ class DiPlayActivity : ComponentActivity() {
             return
         }
         if (autoRequest && CarPlayBackgroundSession.hasSession()) {
-            Log.i(TAG, "AUTO_CONNECT decision=SKIP reason=SESSION_TRANSITIONING")
+            AutoDisplayDispatcher.showExistingSession(this, autoConnectLaunchKey, autoDisplaySource())
             return
+        }
+        val displayGeneration = if (autoRequest && autoGeneration != null) {
+            AutoDisplayDispatcher.prepareAutoConnectLaunch(this, autoConnectLaunchKey, autoGeneration)
+        } else {
+            null
         }
         val open = {
             AirPlayPersistence.saveWirelessEnabled(this, wireless)
-            val launched = openProjection(autoGeneration)
+            val launched = openProjection(autoGeneration, displayGeneration)
+            if (!launched) AutoDisplayDispatcher.onAutoConnectLaunchFailed()
             if (launched && returnToMenu) finish()
         }
         if (CarPlayBackgroundSession.hasSession()) CarPlayBackgroundSession.stop { runOnUiThread { open() } }
         else open()
     }
-    private fun openProjection(autoGeneration: Long? = null): Boolean {
+    private fun openProjection(
+        autoGeneration: Long? = null,
+        displayGeneration: Long? = null,
+    ): Boolean {
         val intent = CarPlayHostActions.createInternalIntent(
             this,
             CarPlayHostActions.OPEN_CARPLAY,
             autoConnectGeneration = autoGeneration,
+            displayGeneration = displayGeneration,
         ).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
         return try {
             startActivity(intent)
@@ -1212,6 +1276,7 @@ class DiPlayActivity : ComponentActivity() {
                     appendLine("CarPlay size: ${com.shilapi.xcertplay.airplay.CarPlaySize.fromWidthMillimeters(AirPlayPersistence.loadWidthPhysicalMm(appContext)).label}")
                     appendLine("Saved resolution preference (may differ from active session): ${AirPlayPersistence.loadDisplayScaleTenths(appContext) * 10}%")
                     appendLine("Session: ${if (CarPlayBackgroundSession.active) "active" else if (CarPlayBackgroundSession.hasSession()) "connecting" else "stopped"}")
+                    appendLine("Auto display: ${AutoDisplayDispatcher.diagnostics(appContext)}")
                     appendLine("Head-unit board: ${Build.BOARD}; hardware: ${Build.HARDWARE}; build: ${Build.DISPLAY}")
                     appendLine()
                     appendLine("--- Last display negotiation (timestamps distinguish it from current settings) ---")
@@ -1253,7 +1318,10 @@ class DiPlayActivity : ComponentActivity() {
             openSystem(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         }.setNegativeButton(getString(R.string.ui_later), null).show()
     }
-    private fun openSystem(intent: Intent) { runCatching { startActivity(intent) }.onFailure { toast(getString(R.string.ui_open_settings_from_car)) } }
+    private fun openSystem(intent: Intent) {
+        AutoDisplayDispatcher.onExternalScreen()
+        runCatching { startActivity(intent) }.onFailure { toast(getString(R.string.ui_open_settings_from_car)) }
+    }
     private fun toast(message: String) { Toast.makeText(this, message, Toast.LENGTH_LONG).show() }
     private fun version() = packageManager.getPackageInfo(packageName, 0).versionName ?: "0.1.0-beta.1"
     private fun section(parent: LinearLayout, title: String, build: (LinearLayout) -> Unit) {

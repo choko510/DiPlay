@@ -19,7 +19,7 @@ internal object BootAutoStart {
     private const val TAG = "diplay-auto-connect"
 
     enum class Result {
-        LAUNCHED,
+        DISPATCHED,
         DISABLED,
         BLOCKED_NOTIFICATION_SHOWN,
         BLOCKED_NO_NOTIFICATION,
@@ -46,8 +46,8 @@ internal object BootAutoStart {
         }
         return try {
             startActivity(intent)
-            AutoConnectLog.event("event=BOOT_LAUNCH result=LAUNCHED notification=$notificationShown")
-            Result.LAUNCHED
+            AutoConnectLog.event("event=BOOT_LAUNCH result=DISPATCHED notification=$notificationShown")
+            Result.DISPATCHED
         } catch (error: RuntimeException) {
             Log.w(
                 TAG,

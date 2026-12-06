@@ -158,11 +158,13 @@ internal object CarPlayHostActions {
     const val EXIT_YOUTUBE_SPLIT = "com.shilapi.xcertplay.action.EXIT_YOUTUBE_SPLIT"
     const val ENTER_DSP_SPLIT = "com.shilapi.xcertplay.action.ENTER_DSP_SPLIT"
     const val OPEN_CARPLAY = "com.shilapi.xcertplay.action.OPEN_CARPLAY"
+    const val SHOW_CARPLAY = "com.shilapi.xcertplay.action.SHOW_CARPLAY"
     const val EXIT_DSP_SPLIT_BACK = "com.shilapi.xcertplay.action.EXIT_DSP_SPLIT_BACK"
     const val USB_DEVICE_ATTACHED = "android.hardware.usb.action.USB_DEVICE_ATTACHED"
     const val AUTO_IPHONE_USB_ATTACHED = "com.shilapi.xcertplay.action.AUTO_IPHONE_USB_ATTACHED"
     private const val INTERNAL_HOST_ACTION = "com.shilapi.xcertplay.action.INTERNAL_HOST_ACTION"
     private const val NOTIFICATION_OPEN_ACTION = "com.shilapi.xcertplay.action.NOTIFICATION_OPEN_HOST"
+    private const val NOTIFICATION_SHOW_ACTION = "com.shilapi.xcertplay.action.NOTIFICATION_SHOW_HOST"
     private const val EXTRA_INTERNAL_ACTION_TOKEN = "com.shilapi.xcertplay.extra.INTERNAL_ACTION_TOKEN"
     private const val EXTRA_FALLBACK_ACTION = "com.shilapi.xcertplay.extra.INTERNAL_FALLBACK_ACTION"
     private const val EXTRA_USB_DEVICE_ID = "com.shilapi.xcertplay.extra.USB_DEVICE_ID"
@@ -175,12 +177,14 @@ internal object CarPlayHostActions {
         val usbDeviceIdentity: UsbAttachDeviceIdentity? = null,
         val hostLaunchState: CarPlayHostLaunchState? = null,
         val autoConnectGeneration: Long? = null,
+        val displayGeneration: Long? = null,
     )
     data class InternalRequest(
         val action: String,
         val usbDeviceIdentity: UsbAttachDeviceIdentity? = null,
         val hostLaunchState: CarPlayHostLaunchState? = null,
         val autoConnectGeneration: Long? = null,
+        val displayGeneration: Long? = null,
     )
     private val pendingActions = LinkedHashMap<String, PendingAction>()
 
@@ -190,9 +194,11 @@ internal object CarPlayHostActions {
         usbDeviceIdentity: UsbAttachDeviceIdentity? = null,
         hostLaunchState: CarPlayHostLaunchState? = null,
         autoConnectGeneration: Long? = null,
+        displayGeneration: Long? = null,
     ): Intent {
-        require(action == OPEN_CARPLAY || action == ENTER_YOUTUBE_SPLIT || action == ENTER_DSP_SPLIT ||
-            action == EXIT_YOUTUBE_SPLIT || action == USB_DEVICE_ATTACHED || action == AUTO_IPHONE_USB_ATTACHED
+        require(action == OPEN_CARPLAY || action == SHOW_CARPLAY || action == ENTER_YOUTUBE_SPLIT ||
+            action == ENTER_DSP_SPLIT || action == EXIT_YOUTUBE_SPLIT ||
+            action == USB_DEVICE_ATTACHED || action == AUTO_IPHONE_USB_ATTACHED
         ) { "Unsupported CarPlay host action" }
         require(usbDeviceIdentity == null || action == AUTO_IPHONE_USB_ATTACHED) {
             "USB device identity is only supported for iPhone USB auto-launch"
@@ -202,6 +208,9 @@ internal object CarPlayHostActions {
         }
         require(autoConnectGeneration == null || action == OPEN_CARPLAY) {
             "Auto-connect generation is only supported for CarPlay open"
+        }
+        require(displayGeneration == null || action == OPEN_CARPLAY || action == SHOW_CARPLAY) {
+            "Display generation is only supported for CarPlay display"
         }
         val token = UUID.randomUUID().toString()
         synchronized(pendingActions) {
@@ -213,6 +222,7 @@ internal object CarPlayHostActions {
                 usbDeviceIdentity,
                 hostLaunchState,
                 autoConnectGeneration,
+                displayGeneration,
             )
         }
         return Intent(context, CarPlayHostActivity::class.java)
@@ -232,10 +242,14 @@ internal object CarPlayHostActions {
     fun createNotificationOpenIntent(context: Context): Intent =
         Intent(context, CarPlayHostActivity::class.java).setAction(NOTIFICATION_OPEN_ACTION)
 
+    fun createNotificationShowIntent(context: Context): Intent =
+        Intent(context, CarPlayHostActivity::class.java).setAction(NOTIFICATION_SHOW_ACTION)
+
     fun consumeInternalAction(intent: Intent): String? = consumeInternalRequest(intent)?.action
 
     fun consumeInternalRequest(intent: Intent): InternalRequest? {
         if (intent.action == NOTIFICATION_OPEN_ACTION) return InternalRequest(OPEN_CARPLAY)
+        if (intent.action == NOTIFICATION_SHOW_ACTION) return InternalRequest(SHOW_CARPLAY)
         if (intent.action != INTERNAL_HOST_ACTION) return null
         val token = intent.getStringExtra(EXTRA_INTERNAL_ACTION_TOKEN) ?: return null
         val pending = synchronized(pendingActions) { pendingActions.remove(token) }
@@ -245,6 +259,7 @@ internal object CarPlayHostActions {
                 pending.usbDeviceIdentity,
                 pending.hostLaunchState,
                 pending.autoConnectGeneration,
+                pending.displayGeneration,
             )
         }
         if (intent.getStringExtra(EXTRA_FALLBACK_ACTION) != AUTO_IPHONE_USB_ATTACHED) return null
@@ -299,7 +314,7 @@ internal object CarPlayHostActions {
         }
 
     fun pendingSplitModeAfterLaunch(savedPending: HostLayoutMode?, action: String?): HostLayoutMode? =
-        if (action == null || action == AUTO_IPHONE_USB_ATTACHED) savedPending else null
+        if (action == null || action == AUTO_IPHONE_USB_ATTACHED || action == SHOW_CARPLAY) savedPending else null
 }
 
 internal enum class DspHostExitResolution {
@@ -611,6 +626,8 @@ class CarPlayHostActivity : ComponentActivity() {
     private var autoUsbLaunchIdentity: UsbAttachDeviceIdentity? = null
     private var autoUsbLaunchBlocked = false
     private var autoConnectGeneration: Long? = null
+    private var autoDisplayGeneration: Long? = null
+    private var displayFirstFrameNotified = false
     private var autoUsbSwitchGeneration = 0L
     private var backgroundTransportHandoffPending = false
     private var backgroundTransportHandoffGeneration = 0L
@@ -897,15 +914,24 @@ class CarPlayHostActivity : ComponentActivity() {
             ?: savedInstanceState
                 ?.takeIf { it.containsKey(STATE_AUTO_CONNECT_GENERATION) }
                 ?.getLong(STATE_AUTO_CONNECT_GENERATION)
+        autoDisplayGeneration = initialRequest?.displayGeneration
+            ?: savedInstanceState
+                ?.takeIf { it.containsKey(STATE_AUTO_DISPLAY_GENERATION) }
+                ?.getLong(STATE_AUTO_DISPLAY_GENERATION)
         if (initialAction == CarPlayHostActions.USB_DEVICE_ATTACHED ||
             initialAction == CarPlayHostActions.AUTO_IPHONE_USB_ATTACHED
         ) {
             autoConnectGeneration = null
+            autoDisplayGeneration = null
+        }
+        if (initialRequest != null && autoDisplayGeneration == null) {
+            AutoDisplayDispatcher.onDisplaySuperseded()
         }
         if (initialAction == CarPlayHostActions.OPEN_CARPLAY) {
             val generation = autoConnectGeneration
             if (generation != null && !AutoConnectCoordinator.shared.onHostCreated(generation)) {
                 Log.i(TAG, "event=AUTO_CONNECT_HOST_REJECTED generation=$generation")
+                AutoDisplayDispatcher.onDisplaySuperseded()
                 finish()
                 return
             }
@@ -1061,6 +1087,7 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         outState.putBoolean(STATE_AUTO_USB_LAUNCH_BLOCKED, autoUsbLaunchBlocked)
         autoConnectGeneration?.let { outState.putLong(STATE_AUTO_CONNECT_GENERATION, it) }
+        autoDisplayGeneration?.let { outState.putLong(STATE_AUTO_DISPLAY_GENERATION, it) }
         DspProfileRuntime.peekInstance()?.let { runtime ->
             outState.putString(
                 DspEditorSavedState.DRAFT_PROFILE,
@@ -1229,19 +1256,33 @@ class CarPlayHostActivity : ComponentActivity() {
         val action = request?.action
         setIntent(CarPlayHostActions.sanitizedIntent(intent))
         if (action == null) return
+        if (action == CarPlayHostActions.SHOW_CARPLAY) {
+            autoDisplayGeneration = request.displayGeneration
+            if (autoDisplayGeneration == null) AutoDisplayDispatcher.onDisplaySuperseded()
+            displayFirstFrameNotified = false
+            AutoDisplayDispatcher.onHostDisplayRequested(this, autoDisplayGeneration)
+            return
+        }
         if (action == CarPlayHostActions.USB_DEVICE_ATTACHED ||
             action == CarPlayHostActions.AUTO_IPHONE_USB_ATTACHED
         ) {
             autoConnectGeneration = null
+            autoDisplayGeneration = null
+            AutoDisplayDispatcher.onDisplaySuperseded()
         }
         if (action == CarPlayHostActions.OPEN_CARPLAY) {
+            autoDisplayGeneration = request.displayGeneration
+            if (autoDisplayGeneration == null) AutoDisplayDispatcher.onDisplaySuperseded()
+            displayFirstFrameNotified = false
             request.autoConnectGeneration?.let { generation ->
                 if (!AutoConnectCoordinator.shared.onHostCreated(generation)) {
                     Log.i(TAG, "event=AUTO_CONNECT_HOST_REJECTED generation=$generation")
+                    AutoDisplayDispatcher.onDisplaySuperseded()
                     return
                 }
                 autoConnectGeneration = generation
             }
+            AutoDisplayDispatcher.onHostDisplayRequested(this, autoDisplayGeneration)
         }
         if (action == CarPlayHostActions.AUTO_IPHONE_USB_ATTACHED) {
             val identity = request.usbDeviceIdentity
@@ -1452,6 +1493,7 @@ class CarPlayHostActivity : ComponentActivity() {
             recreate()
             return
         }
+        AutoDisplayDispatcher.onHostResumed(this, autoDisplayGeneration)
         if (!menuOpen) {
             carPlayName = AirPlayPersistence.loadCarPlayName(this)
             carPlayNameInput?.takeIf { it.text.toString() != carPlayName }?.setText(carPlayName)
@@ -1481,6 +1523,7 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        AutoDisplayDispatcher.onHostPaused(this, autoDisplayGeneration)
         activityVisible = false
         youtubeBrowser?.setActive(false)
         super.onPause()
@@ -1503,6 +1546,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        AutoDisplayDispatcher.onHostFocusChanged(this, hasFocus, autoDisplayGeneration)
         if (hasFocus) {
             applyFullscreenMode()
             reconcileImeResizeState()
@@ -1571,6 +1615,7 @@ class CarPlayHostActivity : ComponentActivity() {
         sessionLog = null
         teardownExecutor.shutdown()
         airPlayCommandExecutor.shutdown()
+        AutoDisplayDispatcher.onHostDestroyed(this, autoDisplayGeneration)
         super.onDestroy()
     }
 
@@ -4775,7 +4820,13 @@ class CarPlayHostActivity : ComponentActivity() {
                     deviceInfoSession = session
                     connectedDeviceInfo = session.deviceInfo
                     CarPlayBackgroundSession.active = true
+                    if (sessionChanged) displayFirstFrameNotified = false
                     autoConnectGeneration?.let { AutoConnectCoordinator.shared.onHostSessionActive(it) }
+                    AutoDisplayDispatcher.onSessionActive(
+                        this@CarPlayHostActivity,
+                        autoConnectGeneration,
+                        autoDisplayGeneration,
+                    )
                     val recoveredRetry = if (CarPlayBackgroundSession.isOwner(this)) {
                         reconnectAfterLossGate.recovered(
                             restartGeneration = controllerGeneration,
@@ -4821,6 +4872,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     }
                     CarPlayBackgroundSession.active = false
                     autoConnectGeneration?.let { AutoConnectCoordinator.shared.onHostSessionEnded(it) }
+                    AutoDisplayDispatcher.onSessionEnded()
                     YoutubeDeviceProfileManager.clearSplitSelection()
                     YoutubeDeviceProfileManager.clearSessionCache(session)
                     if (hostLayoutState.mode == HostLayoutMode.CARPLAY_YOUTUBE_SPLIT) {
@@ -5660,6 +5712,7 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     private fun showDiPlayHome(page: String = "home") {
+        AutoDisplayDispatcher.onInternalNavigation()
         controller?.sendTouch(emptyList())
         startActivity(Intent(this, DiPlayActivity::class.java)
             .putExtra("page", page).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
@@ -5704,6 +5757,7 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     private fun exitApplication() {
+        AutoDisplayDispatcher.onUserLeftApp()
         if (shuttingDown.get()) {
             shutdown(terminateProcess = true, reason = "settings exit application")
             return
@@ -6229,6 +6283,12 @@ class CarPlayHostActivity : ComponentActivity() {
                 return@runOnUiThread
             }
             finishCarPlayRestartTrace()
+            if (!displayFirstFrameNotified && autoDisplayGeneration != null &&
+                AutoDisplayDispatcher.isDisplayGenerationCurrent(autoDisplayGeneration) &&
+                AutoDisplayDispatcher.onFirstVideoFrame(this@CarPlayHostActivity, autoDisplayGeneration)
+            ) {
+                displayFirstFrameNotified = true
+            }
         }
     }
 
@@ -6390,6 +6450,7 @@ class CarPlayHostActivity : ComponentActivity() {
         private const val STATE_AUTO_USB_PRODUCT_ID = "host.auto_usb_product_id"
         private const val STATE_AUTO_USB_LAUNCH_BLOCKED = "host.auto_usb_launch_blocked"
         private const val STATE_AUTO_CONNECT_GENERATION = "host.auto_connect_generation"
+        private const val STATE_AUTO_DISPLAY_GENERATION = "host.auto_display_generation"
         private const val PROFILE_IDENTITY_TIMEOUT_MILLIS = 5_000L
         private const val PROFILE_IDENTITY_RETRY_INTERVAL_MILLIS = 250L
         private const val RESTART_HANDOFF_RETRY_MILLIS = 500L
@@ -6465,6 +6526,7 @@ internal object CarPlayBackgroundSession {
     @Synchronized fun hasPendingTeardown(): Boolean = pendingTeardowns.isNotEmpty()
     @Synchronized fun hasSession(): Boolean =
         stopAction != null || stopping || restartHandoff.hasPending() || pendingTeardowns.isNotEmpty()
+    @Synchronized fun isStopping(): Boolean = stopping || stopWaitingForTeardown
     @Synchronized fun isRestartSuppressed(): Boolean = restartSuppressed
 
     @Synchronized

@@ -152,6 +152,10 @@ internal class AutoConnectCoordinator(
     @Synchronized
     fun activeGeneration(): Long? = active?.let { generation }
 
+    /** Generation of the auto-started session after the request itself has been cleared. */
+    @Synchronized
+    fun autoSessionGeneration(): Long? = if (autoStarted) generation else null
+
     @Synchronized
     fun onExplicitConnect() {
         val now = clock()

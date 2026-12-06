@@ -9,6 +9,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -46,14 +47,7 @@ class DspRuntimeConfigStoreTest {
     @Test
     fun speedCompensationIsTransientRuntimeStateAndSurvivesProfileUpdates() {
         val store = DspRuntimeConfigStore(DspRuntimeConfig(enabled = true))
-        val driving = DspSpeedCompensationConfig(
-            enabled = true,
-            volumeGainDb = 1.5,
-            lowGainDb = 0.9,
-            midGainDb = 0.2,
-            highGainDb = 0.5,
-            reservedBoostDb = 8.0,
-        )
+        val driving = DspSpeedCompensationConfig.fromAttenuationDb(1.5, sequence = 7L)
         store.updateSpeedCompensation(driving)
         assertEquals(driving, store.snapshot().speedCompensation)
         val generation = store.versionedSnapshot().generation
@@ -64,9 +58,27 @@ class DspRuntimeConfigStoreTest {
         assertEquals(-3.0, store.snapshot().gainDb, 0.0)
         assertTrue(store.versionedSnapshot().generation > generation)
 
+        val generationBeforeSpeed = store.versionedSnapshot().generation
         store.updateSpeedCompensation(DspSpeedCompensationConfig.NEUTRAL)
         assertEquals(DspSpeedCompensationConfig.NEUTRAL, store.snapshot().speedCompensation)
         assertEquals(-3.0, store.snapshot().gainDb, 0.0)
+        assertEquals(
+            "speed is a control channel and must not invalidate the DSP pipeline generation",
+            generationBeforeSpeed,
+            store.versionedSnapshot().generation,
+        )
+    }
+
+    @Test
+    fun appliedSpeedTelemetryIsClearedWhenTheRendererCloses() {
+        val store = DspRuntimeConfigStore(DspRuntimeConfig(enabled = true))
+        store.reportSpeedCompensationApplied(7L, 0.8, 0.6309573444801932)
+        val applied = requireNotNull(store.speedCompensationApplied())
+        assertEquals(7L, applied.sequence)
+
+        store.clearSpeedCompensationApplied()
+
+        assertNull(store.speedCompensationApplied())
     }
 
     @Test
@@ -76,7 +88,7 @@ class DspRuntimeConfigStoreTest {
         val done = CountDownLatch(2)
         val profiles = (1..200).map { index -> DspRuntimeConfig(enabled = true, gainDb = -0.01 * index) }
         val speeds = (1..200).map { index ->
-            DspSpeedCompensationConfig(enabled = true, volumeGainDb = 0.01 * index)
+            DspSpeedCompensationConfig.fromAttenuationDb(0.01 * index, sequence = index.toLong())
         }
 
         val profileThread = Thread {

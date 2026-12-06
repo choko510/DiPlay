@@ -1,5 +1,6 @@
 package com.shilapi.xcertplay.dsp
 
+import android.Manifest
 import android.app.Application
 import com.shilapi.xcertplay.media.dsp.DspSpeedCompensationConfig
 import com.shilapi.xcertplay.speed.SpeedCompensationSettings
@@ -13,10 +14,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -28,7 +31,13 @@ class DspSpeedCompensationRuntimeTest {
     private var nowNanos = 0L
     private lateinit var runtime: DspSpeedCompensationRuntime
 
+    @Before
+    fun grantLocationPermission() {
+        shadowOf(context).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+
     private fun createRuntime(dspEnabled: Boolean = true) {
+        DspSpeedCompensationStore(context).reset()
         published.clear()
         runtime = DspSpeedCompensationRuntime(
             context = context,
@@ -48,6 +57,17 @@ class DspSpeedCompensationRuntimeTest {
         }
     }
 
+    private fun drive(speedKmh: Double, ticks: Int) {
+        repeat(ticks) {
+            source.emit(speedKmh, nowNanos)
+            tick()
+        }
+    }
+
+    private fun enableStandard() {
+        runtime.updateSettings(SpeedCompensationSettings().withMasterEnabled(true))
+    }
+
     @Test
     fun featureStaysOffAndDoesNotTouchTheSourceUntilItIsEnabled() {
         createRuntime()
@@ -60,31 +80,34 @@ class DspSpeedCompensationRuntimeTest {
     }
 
     @Test
-    fun waitingAndStoppedUseTheSameAttenuationWithoutPreampReserve() {
+    fun stoppedVehicleAppliesFullAttenuationAndNeverBoostsPcm() {
         createRuntime()
         runtime.updateSettings(SpeedCompensationSettings().withMasterEnabled(true))
         runtime.attachHost()
-        tick(10)
+        tick(3)
         assertTrue(runtime.status().running)
         assertEquals(1, source.startCount)
         assertNull(runtime.status().state.speedKmh)
-        assertEquals(4.0, published.last().outputAttenuationDb, 1e-9)
-        source.emit(0.0, nowNanos)
-        tick()
-        assertEquals(4.0, published.last().outputAttenuationDb, 1e-9)
+        assertEquals("enabling starts at the manual volume", 0.0, published.last().attenuationDb, 1e-9)
+
+        drive(0.0, ticks = 20)
+        assertEquals(4.0, published.last().attenuationDb, 0.02)
         assertVolumeOnly()
     }
 
     @Test
-    fun highwaySpeedReleasesAttenuationMonotonicallyAndNeverBoostsPcm() {
+    fun highwaySpeedReleasesAttenuationMonotonically() {
         createRuntime()
-        runtime.updateSettings(SpeedCompensationSettings().withMasterEnabled(true))
+        enableStandard()
         runtime.attachHost()
+        drive(0.0, ticks = 20)
+        assertEquals(4.0, published.last().attenuationDb, 0.02)
         runtime.setTestSpeed(120.0)
-        val ramp = mutableListOf<Double>()
+        assertTrue(source.isStopped)
+        val ramp = mutableListOf(published.last().attenuationDb)
         repeat(30) {
             tick()
-            ramp += published.last().outputAttenuationDb
+            ramp += published.last().attenuationDb
         }
         assertTrue(ramp.zipWithNext().all { (a, b) -> b <= a + 1e-9 })
         assertEquals(0.0, ramp.last(), 1e-9)
@@ -92,86 +115,144 @@ class DspSpeedCompensationRuntimeTest {
     }
 
     @Test
-    fun gpsLossReturnsToStoppedLevelInsteadOfReleasingTheReserve() {
+    fun gpsLossReleasesToUnityInsteadOfHoldingAStaleSpeed() {
         createRuntime()
-        runtime.updateSettings(SpeedCompensationSettings().withMasterEnabled(true))
+        enableStandard()
         runtime.attachHost()
-        repeat(25) {
-            source.emit(100.0, nowNanos)
-            tick()
-        }
-        assertEquals(0.5, published.last().outputAttenuationDb, 0.03)
+        drive(100.0, ticks = 25)
+        assertEquals(0.5, published.last().attenuationDb, 0.03)
         tick(60)
         assertTrue(runtime.status().state.stale)
-        assertEquals(4.0, published.last().outputAttenuationDb, 1e-9)
+        assertEquals(0.0, published.last().attenuationDb, 1e-9)
         assertVolumeOnly()
     }
 
     @Test
-    fun disabledProviderReturnsToStoppedLevel() {
+    fun disabledProviderReleasesImmediately() {
         createRuntime()
-        runtime.updateSettings(SpeedCompensationSettings().withMasterEnabled(true))
+        enableStandard()
         runtime.attachHost()
-        repeat(25) {
-            source.emit(100.0, nowNanos)
-            tick()
-        }
-        val before = published.last().outputAttenuationDb
+        drive(100.0, ticks = 25)
+        val before = published.last().attenuationDb
         source.overrideState = SpeedGpsState.PROVIDER_DISABLED
         tick()
-        assertTrue(published.last().outputAttenuationDb > before)
+        assertTrue(published.last().attenuationDb < before)
         tick(40)
-        assertEquals(4.0, published.last().outputAttenuationDb, 1e-9)
+        assertEquals(0.0, published.last().attenuationDb, 1e-9)
         assertVolumeOnly()
     }
 
     @Test
-    fun disablingOrDetachingReturnsToUnity() {
+    fun permissionLossReleasesTheOldSpeedAndRecoveryNeedsAFreshFix() {
+        createRuntime()
+        enableStandard()
+        runtime.attachHost()
+        drive(100.0, ticks = 25)
+        assertEquals(0.5, published.last().attenuationDb, 0.03)
+
+        source.overrideState = SpeedGpsState.PERMISSION_DENIED
+        tick(40)
+        assertEquals(0.0, published.last().attenuationDb, 1e-9)
+
+        // Restoring permission must not replay the speed from before the loss.
+        source.overrideState = null
+        tick(20)
+        assertNull(runtime.status().state.speedKmh)
+        assertEquals(0.0, published.last().attenuationDb, 1e-9)
+
+        drive(0.0, ticks = 20)
+        assertEquals(4.0, published.last().attenuationDb, 0.02)
+        assertVolumeOnly()
+    }
+
+    @Test
+    fun deniedLocationPermissionDoesNotSubscribeOrHammerTheSource() {
+        shadowOf(context).denyPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        source.overrideState = SpeedGpsState.PERMISSION_DENIED
+        createRuntime()
+        enableStandard()
+        runtime.attachHost()
+        tick(20)
+
+        assertTrue(runtime.status().running)
+        assertEquals("a permanently denied source is not subscribed", 0, source.startCount)
+        assertEquals(SpeedGpsState.PERMISSION_DENIED, runtime.status().gpsState)
+        assertEquals("permission loss releases to the manual volume", 0.0, published.last().attenuationDb, 1e-9)
+
+        shadowOf(context).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        source.overrideState = null
+        tick(2)
+        assertEquals("the source is retried once the permission is back", 1, source.startCount)
+        drive(0.0, ticks = 20)
+        assertEquals(4.0, published.last().attenuationDb, 0.02)
+    }
+
+    @Test
+    fun disablingOrDetachingReturnsToUnityAndStopsTicking() {
         createRuntime()
         val settings = SpeedCompensationSettings().withMasterEnabled(true)
         runtime.updateSettings(settings)
         runtime.attachHost()
         runtime.setTestSpeed(60.0)
         tick(25)
-        assertEquals(2.0, published.last().outputAttenuationDb, 0.03)
+        assertEquals(2.0, published.last().attenuationDb, 0.03)
+
         runtime.updateSettings(settings.copy(masterEnabled = false))
-        tick(60)
+        tick(20)
         assertFalse(runtime.status().running)
-        assertFalse(published.last().enabled)
-        assertEquals(0.0, published.last().outputAttenuationDb, 1e-9)
+        assertEquals(0.0, published.last().attenuationDb, 1e-9)
+
         runtime.updateSettings(settings)
+        runtime.setTestSpeed(60.0)
+        tick(25)
         runtime.detachHost()
-        tick(60)
+        tick(2)
         assertFalse(runtime.status().running)
-        assertEquals(0.0, published.last().outputAttenuationDb, 1e-9)
+        assertTrue(source.isStopped)
+        assertEquals(0.0, published.last().attenuationDb, 1e-9)
         assertVolumeOnly()
     }
 
     @Test
     fun dspMasterOffKeepsTheFeatureSilent() {
         createRuntime(dspEnabled = false)
-        runtime.updateSettings(SpeedCompensationSettings().withMasterEnabled(true))
+        enableStandard()
         runtime.attachHost()
         runtime.setTestSpeed(100.0)
         tick(10)
         assertFalse(runtime.status().running)
         assertEquals(0, source.startCount)
-        assertTrue(published.all { !it.enabled && it.outputAttenuationDb == 0.0 })
+        assertTrue(published.all { it.isNeutral })
+    }
+
+    @Test
+    fun aDisabledProviderIsRetriedSlowlyNotOnEveryTick() {
+        createRuntime()
+        enableStandard()
+        source.failStart = true
+        runtime.attachHost()
+
+        tick(10)
+        assertEquals("one initial attempt and one retry per second", 3, source.startCount)
+        assertEquals(SpeedGpsState.PROVIDER_DISABLED, runtime.status().gpsState)
+        assertEquals(0.0, published.last().attenuationDb, 1e-9)
+
+        source.failStart = false
+        tick(5)
+        assertEquals("the source recovers on the next retry", 4, source.startCount)
     }
 
     private fun assertVolumeOnly() {
-        assertTrue(published.all {
-            it.reservedBoostDb == 0.0 && it.volumeGainDb == 0.0 &&
-                it.lowGainDb == 0.0 && it.midGainDb == 0.0 && it.highGainDb == 0.0 &&
-                it.outputAttenuationDb in 0.0..6.0
-        })
+        assertTrue(published.all { it.attenuationDb in 0.0..6.0 && it.linearGain in 0.5..1.0 })
+        assertTrue(published.map { it.sequence }.zipWithNext().all { (a, b) -> b >= a })
     }
 
     private class FakeSpeedSource : SpeedSource {
         var startCount = 0
+        var failStart = false
         var overrideState: SpeedGpsState? = null
         private var listener: SpeedFixListener? = null
-        val isStopped: Boolean get() = listener == null && overrideState == null
+        val isStopped: Boolean get() = listener == null
 
         fun emit(speedKmh: Double, elapsedRealtimeNanos: Long) {
             listener?.onSpeedFix(SpeedFix(speedKmh, elapsedRealtimeNanos, SpeedFixSource.GPS))
@@ -180,7 +261,7 @@ class DspSpeedCompensationRuntimeTest {
         override fun start(listener: SpeedFixListener): Boolean {
             startCount += 1
             this.listener = listener
-            return true
+            return !failStart
         }
 
         override fun stop() {
@@ -189,7 +270,11 @@ class DspSpeedCompensationRuntimeTest {
 
         override fun status(): SpeedSourceStatus = SpeedSourceStatus(
             state = overrideState
-                ?: if (listener != null) SpeedGpsState.RECEIVING else SpeedGpsState.STOPPED,
+                ?: when {
+                    failStart -> SpeedGpsState.PROVIDER_DISABLED
+                    listener != null -> SpeedGpsState.RECEIVING
+                    else -> SpeedGpsState.STOPPED
+                },
         )
     }
 

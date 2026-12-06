@@ -4925,28 +4925,6 @@ static dsp_engine *create_speed_comp_test_engine(int sample_rate, int channels, 
     return create_studio_test_engine(sample_rate, channels, max_frames, &macro, &loudness, &dynamic_bass);
 }
 
-static dsp_engine_hot_update speed_comp_hot_update(
-    uint64_t generation,
-    dsp_speed_comp_config speed_comp) {
-    dsp_engine_hot_update update = {0};
-    update.generation = generation;
-    update.generation_token = (uint32_t)(generation & UINT64_C(0x7fffffff));
-    if (update.generation_token == 0) update.generation_token = 1;
-    update.editor_owner_epoch = 7;
-    update.renderer_owner_token = 9;
-    update.pcm_format_epoch = 3;
-    update.hot_context_token = 1;
-    update.media_role = 1;
-    update.gain_db = 0.0;
-    update.gain_linear = 1.0;
-    update.gain_pair_validated = 1;
-    update.payload_kind = DSP_ENGINE_HOT_KIND_STUDIO;
-    update.field_mask = DSP_ENGINE_HOT_FIELD_SPEED_COMP;
-    update.hot_version = 1;
-    update.speed_comp = speed_comp;
-    return update;
-}
-
 static double measure_speed_comp_tone_gain(
     dsp_engine *engine,
     double frequency_hz,
@@ -5004,127 +4982,175 @@ static void test_speed_comp_disabled_is_bit_exact(void) {
     dsp_engine_destroy(engine);
 }
 
-static void test_speed_comp_hot_update_is_fenced_and_bounded(void) {
+static void test_speed_volume_is_not_a_hot_update(void) {
     dsp_engine *engine = create_speed_comp_test_engine(48000, 2, 512);
-    assert_true(engine != NULL, "speed compensation validation engine creates");
+    assert_true(engine != NULL, "speed volume validation engine creates");
     assert_true(dsp_engine_bind_hot_update_context(engine, 48000, 2, 7, 9, 3, 1, 1),
-        "speed compensation validation binds a MEDIA context");
+        "speed volume validation binds a MEDIA context");
 
-    const dsp_speed_comp_config too_loud = {1, 7.0, 0.0, 0.0, 0.0};
-    dsp_engine_hot_update update = speed_comp_hot_update(10, too_loud);
+    assert_true(!dsp_engine_set_speed_volume(engine, 1.0001, 0),
+        "speed volume rejects gain above unity");
+    assert_true(!dsp_engine_set_speed_volume(engine, 0.499, 0),
+        "speed volume rejects more than the documented attenuation range");
+    assert_true(!dsp_engine_set_speed_volume(engine, NAN, 1),
+        "speed volume rejects NaN");
+    assert_true(!dsp_engine_set_speed_volume(engine, 0.0, 1),
+        "speed volume rejects silence");
+
+    assert_true(dsp_engine_set_speed_volume(engine, 0.63, 1),
+        "creation time speed volume accepts a valid attenuation");
+    double current = 0.0;
+    double target = 0.0;
+    assert_true(dsp_engine_get_speed_volume_state(engine, &current, &target),
+        "speed volume state is readable");
+    assert_near(current, 0.63, 1e-6, "creation applies the current gain exactly");
+    assert_near(target, 0.63, 1e-6, "creation applies the target gain exactly");
+
+    dsp_engine_hot_update update = {0};
+    update.generation = 40;
+    update.generation_token = 40;
+    update.editor_owner_epoch = 7;
+    update.renderer_owner_token = 9;
+    update.pcm_format_epoch = 3;
+    update.hot_context_token = 1;
+    update.media_role = 1;
+    update.gain_db = 0.0;
+    update.gain_linear = 1.0;
+    update.gain_pair_validated = 1;
+    update.payload_kind = DSP_ENGINE_HOT_KIND_STUDIO;
+    update.field_mask = 8;
+    update.hot_version = 1;
     assert_true(!dsp_engine_enqueue_hot_update(engine, &update),
-        "speed compensation rejects a volume gain above the safe ceiling");
-
-    const dsp_speed_comp_config negative = {1, -7.0, 0.0, 0.0, 0.0};
-    update = speed_comp_hot_update(11, negative);
-    assert_true(!dsp_engine_enqueue_hot_update(engine, &update),
-        "speed compensation rejects excessive attenuation");
-
-    const dsp_speed_comp_config valid = {1, 3.0, 2.0, 0.5, 1.3};
-    update = speed_comp_hot_update(12, valid);
-    update.renderer_owner_token = 99;
-    assert_true(!dsp_engine_enqueue_hot_update(engine, &update),
-        "speed compensation HOT updates are fenced by the renderer owner token");
-
-    const dsp_speed_comp_config direct = {1, 6.0, 6.0, 3.0, 4.0};
-    assert_true(dsp_engine_set_speed_comp_config(engine, &direct),
-        "creation time speed compensation accepts the documented maximum");
-    const dsp_speed_comp_config direct_invalid = {1, 0.0, 0.0, 3.5, 0.0};
-    assert_true(!dsp_engine_set_speed_comp_config(engine, &direct_invalid),
-        "creation time speed compensation rejects an out of range mid gain");
+        "speed volume has no HOT field and cannot enter the HOT queue");
     dsp_engine_destroy(engine);
 }
 
-static void test_speed_comp_ramps_and_keeps_levels_finite(void) {
-    dsp_engine *engine = create_speed_comp_test_engine(48000, 2, 512);
-    assert_true(engine != NULL, "speed compensation ramp engine creates");
-    assert_true(dsp_engine_bind_hot_update_context(engine, 48000, 2, 7, 9, 3, 1, 1),
-        "speed compensation ramp binds a MEDIA context");
-    const dsp_speed_comp_config boosted = {1, 3.0, 0.0, 0.0, 0.0};
-    const dsp_engine_hot_update update = speed_comp_hot_update(21, boosted);
-    assert_true(dsp_engine_enqueue_hot_update(engine, &update), "speed compensation HOT update queues");
+static void test_speed_volume_ramps_and_keeps_levels_finite(void) {
+    const int rates[] = {44100, 48000};
+    for (size_t n = 0; n < 2; n++) {
+        const int rate = rates[n];
+        const int channels = n == 0 ? 1 : 2;
+        const size_t count = 512u * (size_t)channels;
+        dsp_engine *engine = create_speed_comp_test_engine(rate, channels, 512);
+        assert_true(engine != NULL, "speed volume ramp engine creates");
+        assert_true(dsp_engine_set_speed_volume(engine, 0.7, 1), "ramp starts from a stopped gain");
+        assert_true(dsp_engine_set_speed_volume(engine, 0.9, 0), "release target queues a native ramp");
 
-    float output[1024];
-    float input[1024];
-    for (size_t index = 0; index < 1024; index++) {
-        input[index] = 0.0f;
-    }
-    assert_true(dsp_engine_process(engine, input, 1024, output, 1024, 512, 2) == DSP_STATUS_OK,
-        "first block after the speed HOT update processes");
-    assert_true(dsp_engine_get_hot_ack_token(engine) == 0,
-        "speed compensation ACK waits for the gain ramp to finish");
-
-    size_t blocks = 0;
-    while (dsp_engine_get_hot_ack_token(engine) == 0 && blocks < 200) {
-        assert_true(dsp_engine_process(engine, input, 1024, output, 1024, 512, 2) == DSP_STATUS_OK,
-            "speed compensation ramp block processes");
-        for (size_t index = 0; index < 1024; index++) {
-            assert_true(isfinite(output[index]), "speed compensation keeps silent samples finite");
+        float input[1024];
+        float output[1024];
+        for (size_t index = 0; index < count; index++) input[index] = 0.0f;
+        assert_true(dsp_engine_process(engine, input, count, output, count, 512, channels) == DSP_STATUS_OK,
+            "first block after the speed gain target processes");
+        double current = 0.0;
+        double target = 0.0;
+        assert_true(dsp_engine_get_speed_volume_state(engine, &current, &target),
+            "speed ramp state is readable");
+        assert_true(current > 0.7 && current < 0.9, "the first block moves toward the target without jumping");
+        assert_near(target, 0.9, 1e-6, "the native target is the requested gain");
+        for (size_t index = 0; index < count; index++) {
+            assert_true(isfinite(output[index]), "speed ramp keeps silent samples finite");
         }
-        blocks++;
+
+        const size_t ramp_blocks = (size_t)((rate + 511) / 512);
+        for (size_t block = 0; block < ramp_blocks; block++) {
+            assert_true(dsp_engine_process(engine, input, count, output, count, 512, channels) == DSP_STATUS_OK,
+                "speed ramp block processes");
+        }
+        assert_true(dsp_engine_get_speed_volume_state(engine, &current, &target),
+            "settled speed gain is readable");
+        assert_near(current, 0.9, 1e-6, "the 250 ms ramp settles on the target");
+
+        const double gain = measure_speed_comp_tone_gain(engine, 1000.0, rate, channels);
+        assert_near(gain, 0.9, 0.02, "the settled scalar gain applies equally to a 1 kHz tone");
+        dsp_engine_destroy(engine);
     }
-    assert_true(dsp_engine_get_hot_ack_token(engine) == 21,
-        "speed compensation is acknowledged once the ramp settled");
-
-    const double gain = measure_speed_comp_tone_gain(engine, 1000.0, 48000, 2);
-    const double expected = pow(10.0, 3.0 / 20.0);
-    assert_near(gain, expected, 0.02, "speed compensation applies the requested volume gain after the ramp");
-    dsp_engine_destroy(engine);
 }
 
-static void test_speed_comp_bands_are_selective_and_finite(void) {
-    dsp_engine *engine = create_speed_comp_test_engine(48000, 2, 512);
-    assert_true(engine != NULL, "speed compensation band engine creates");
-    const dsp_speed_comp_config low_only = {1, 0.0, 6.0, 0.0, 0.0};
-    assert_true(dsp_engine_set_speed_comp_config(engine, &low_only),
-        "speed compensation low band config applies at creation");
-    const double low_gain = measure_speed_comp_tone_gain(engine, 60.0, 48000, 2);
-    const double high_gain = measure_speed_comp_tone_gain(engine, 8000.0, 48000, 2);
-    assert_true(low_gain > pow(10.0, 2.0 / 20.0), "low band boost raises a 60 Hz tone");
-    assert_true(high_gain < 1.2, "low band boost barely changes an 8 kHz tone");
-    assert_true(isfinite(low_gain) && isfinite(high_gain), "speed compensation band gains stay finite");
-    dsp_engine_destroy(engine);
+static void test_speed_volume_is_frequency_independent(void) {
+    const int rates[] = {44100, 48000};
+    const double frequencies[] = {20.0, 60.0, 250.0, 1000.0, 4000.0, 8000.0, 16000.0};
+    for (size_t n = 0; n < 2; n++) {
+        const int rate = rates[n];
+        dsp_engine *engine = create_speed_comp_test_engine(rate, 2, 512);
+        assert_true(engine != NULL, "speed volume frequency engine creates");
+        assert_true(dsp_engine_set_speed_volume(engine, 0.63, 1), "frequency test attenuation applies");
+        for (size_t index = 0; index < sizeof(frequencies) / sizeof(frequencies[0]); index++) {
+            const double gain = measure_speed_comp_tone_gain(engine, frequencies[index], rate, 2);
+            assert_near(gain, 0.63, 0.015, "speed volume has no frequency response of its own");
+        }
+        dsp_engine_destroy(engine);
+    }
 }
 
-static void test_speed_comp_update_preserves_user_macro_tone(void) {
+static void test_speed_volume_preserves_user_macro_tone(void) {
     const dsp_macro_config macro = {1, 4.0, 0.0, 0.0, 1.0};
     const dsp_smart_loudness_config loudness = {0, 0.0, 0.0};
     const dsp_dynamic_bass_config dynamic_bass = {0, 0.5, 3.0, 120.0, -55.0, -35.0, -10.0, 40.0, 250.0};
     dsp_engine *engine = create_studio_test_engine(48000, 2, 512, &macro, &loudness, &dynamic_bass);
-    assert_true(engine != NULL, "speed compensation coexistence engine creates");
-    assert_true(dsp_engine_bind_hot_update_context(engine, 48000, 2, 7, 9, 3, 1, 1),
-        "speed compensation coexistence binds a MEDIA context");
+    assert_true(engine != NULL, "speed volume coexistence engine creates");
     const double macro_only = measure_speed_comp_tone_gain(engine, 60.0, 48000, 2);
-    assert_true(macro_only > 1.2, "the user Macro Tone bass boost is audible before the speed update");
+    assert_true(macro_only > 1.2, "the user Macro Tone bass boost is audible before the speed gain");
 
-    const dsp_speed_comp_config neutral_but_enabled = {1, 0.0, 0.0, 0.0, 0.0};
-    const dsp_engine_hot_update update = speed_comp_hot_update(31, neutral_but_enabled);
-    assert_true(dsp_engine_enqueue_hot_update(engine, &update), "neutral speed compensation HOT update queues");
+    assert_true(dsp_engine_set_speed_volume(engine, 0.8, 1), "speed volume coexistence gain applies");
     const double after_update = measure_speed_comp_tone_gain(engine, 60.0, 48000, 2);
-    assert_near(after_update, macro_only, 0.02,
-        "a speed compensation HOT update never rewrites the user Macro Tone target");
+    assert_near(after_update / macro_only, 0.8, 0.01,
+        "speed volume scales the user Macro Tone result without rewriting it");
     dsp_engine_destroy(engine);
 }
 
 static void test_speed_output_attenuation_is_scalar_and_bounded(void) {
     dsp_engine *engine = create_speed_comp_test_engine(48000, 2, 512);
     assert_true(engine != NULL, "output attenuation engine creates");
-    const dsp_speed_comp_config attenuated = {1, -4.0, 0.0, 0.0, 0.0};
-    assert_true(dsp_engine_set_speed_comp_config(engine, &attenuated), "negative volume-only gain accepted");
+    assert_true(dsp_engine_set_speed_volume(engine, 0.6309573445, 1), "4 dB attenuation gain accepted");
     const double expected = pow(10.0, -4.0 / 20.0);
+    assert_near(measure_speed_comp_tone_gain(engine, 20.0, 48000, 2), expected, 0.01, "20 Hz is attenuated");
     assert_near(measure_speed_comp_tone_gain(engine, 60.0, 48000, 2), expected, 0.01, "low tone is attenuated");
     assert_near(measure_speed_comp_tone_gain(engine, 1000.0, 48000, 2), expected, 0.01, "mid tone is attenuated equally");
     assert_near(measure_speed_comp_tone_gain(engine, 8000.0, 48000, 2), expected, 0.01, "high tone is attenuated equally");
     float input[1024], output[1024];
     for (size_t i = 0; i < 1024; i++) input[i] = i % 2 == 0 ? 0.99f : -0.99f;
     assert_true(dsp_engine_process(engine, input, 1024, output, 1024, 512, 2) == DSP_STATUS_OK, "near full scale output processes");
-    for (size_t i = 0; i < 1024; i++) assert_near(output[i], (double)input[i] * expected, 0.0001, "scalar attenuation preserves PCM shape");
-    const dsp_speed_comp_config mixed = {1, -4.0, 1.0, 0.0, 0.0};
-    assert_true(!dsp_engine_set_speed_comp_config(engine, &mixed), "mixed attenuation and EQ rejected");
+    for (size_t i = 0; i < 1024; i++) {
+        assert_near(output[i], (double)input[i] * expected, 0.0001, "scalar attenuation preserves PCM shape");
+        assert_true(fabs(output[i]) <= fabs(input[i]) + 1e-6, "speed volume never boosts above the input peak");
+    }
+    assert_true(!dsp_engine_set_speed_volume(engine, 0.4, 1), "more than 6 dB attenuation is rejected");
+    assert_true(!dsp_engine_set_speed_volume(engine, 1.1, 1), "speed volume cannot boost");
     dsp_engine_destroy(engine);
 }
 
-static void test_speed_output_attenuation_hot_release_is_monotonic(void) {
+static void test_speed_output_scales_both_channels_without_crosstalk(void) {
+    dsp_engine *engine = create_speed_comp_test_engine(48000, 2, 512);
+    assert_true(engine != NULL, "speed channel engine creates");
+    assert_true(dsp_engine_set_speed_volume(engine, 0.6309573445, 1), "speed channel gain applies");
+    float input[1024];
+    float output[1024];
+    for (size_t frame = 0; frame < 512; frame++) {
+        input[frame * 2] = frame == 100 ? 0.9f : 0.8f * sinf((float)frame * 0.05f);
+        input[frame * 2 + 1] = frame == 100 ? -0.9f : -0.3f * cosf((float)frame * 0.07f);
+        if (frame >= 200 && frame < 260) {
+            input[frame * 2] = 0.0f;
+            input[frame * 2 + 1] = 0.0f;
+        }
+    }
+    assert_true(dsp_engine_process(engine, input, 1024, output, 1024, 512, 2) == DSP_STATUS_OK,
+        "speed channel block processes");
+    const double expected = pow(10.0, -4.0 / 20.0);
+    for (size_t frame = 0; frame < 512; frame++) {
+        assert_near(output[frame * 2], (double)input[frame * 2] * expected, 1e-5,
+            "left channel is scaled by the shared gain");
+        assert_near(output[frame * 2 + 1], (double)input[frame * 2 + 1] * expected, 1e-5,
+            "right channel is scaled by the same gain");
+        if (frame >= 200 && frame < 260) {
+            assert_true(output[frame * 2] == 0.0f && output[frame * 2 + 1] == 0.0f,
+                "silence stays silent through the speed stage");
+        }
+    }
+    assert_near(output[200], (double)input[200] * expected, 1e-5, "zero crossing remains a zero crossing");
+    dsp_engine_destroy(engine);
+}
+
+static void test_speed_output_release_is_monotonic_and_bit_exact(void) {
     const int rates[] = {44100, 48000};
     for (size_t n = 0; n < 2; n++) {
         const int rate = rates[n];
@@ -5132,15 +5158,10 @@ static void test_speed_output_attenuation_hot_release_is_monotonic(void) {
         const size_t count = 512u * (size_t)channels;
         dsp_engine *engine = create_speed_comp_test_engine(rate, channels, 512);
         assert_true(engine != NULL, "attenuation ramp engine creates");
-        assert_true(dsp_engine_bind_hot_update_context(engine, rate, channels, 7, 9, 3, 1, 1),
-            "attenuation ramp binds MEDIA context");
-        const dsp_speed_comp_config stopped = {1, -4.0, 0.0, 0.0, 0.0};
-        assert_true(dsp_engine_set_speed_comp_config(engine, &stopped), "stopped attenuation config");
+        assert_true(dsp_engine_set_speed_volume(engine, 0.6309573445, 1), "stopped attenuation applies");
         float input[1024], output[1024];
         for (size_t i = 0; i < count; i++) input[i] = 0.95f;
-        const dsp_speed_comp_config released = {0, 0.0, 0.0, 0.0, 0.0};
-        const dsp_engine_hot_update update = speed_comp_hot_update(61, released);
-        assert_true(dsp_engine_enqueue_hot_update(engine, &update), "release attenuation HOT");
+        assert_true(dsp_engine_set_speed_volume(engine, 1.0, 0), "release target applies without HOT");
         double previous = (double)input[0] * pow(10.0, -4.0 / 20.0);
         for (int block = 0; block < 30; block++) {
             assert_true(dsp_engine_process(engine, input, count, output, count, 512, channels) == DSP_STATUS_OK,
@@ -5152,10 +5173,8 @@ static void test_speed_output_attenuation_hot_release_is_monotonic(void) {
                 assert_true(actual - previous < 0.001, "release has no gain step");
                 previous = actual;
             }
-            if (block == 0) assert_true(dsp_engine_get_hot_ack_token(engine) == 0, "release is not instant");
         }
-        assert_true(dsp_engine_get_hot_ack_token(engine) == 61, "release settles and ACKs");
-        assert_true(memcmp(input, output, count * sizeof(float)) == 0, "disabled output is bit exact");
+        assert_true(memcmp(input, output, count * sizeof(float)) == 0, "released output is bit exact");
         dsp_engine_destroy(engine);
     }
 }
@@ -5222,12 +5241,13 @@ int main(void) {
     test_dynamic_bass_precedes_compressor_processing();
     test_dynamic_bass_graph_is_block_boundary_invariant();
     test_speed_output_attenuation_is_scalar_and_bounded();
-    test_speed_output_attenuation_hot_release_is_monotonic();
+    test_speed_output_scales_both_channels_without_crosstalk();
+    test_speed_output_release_is_monotonic_and_bit_exact();
     test_speed_comp_disabled_is_bit_exact();
-    test_speed_comp_hot_update_is_fenced_and_bounded();
-    test_speed_comp_ramps_and_keeps_levels_finite();
-    test_speed_comp_bands_are_selective_and_finite();
-    test_speed_comp_update_preserves_user_macro_tone();
+    test_speed_volume_is_not_a_hot_update();
+    test_speed_volume_ramps_and_keeps_levels_finite();
+    test_speed_volume_is_frequency_independent();
+    test_speed_volume_preserves_user_macro_tone();
     test_local_peq_warm_preserves_downstream_state_and_latency();
     test_local_peq_candidate_catches_up_or_rejects_stale_history();
     test_rejected_local_peq_generation_retries_with_fresh_history();

@@ -87,8 +87,7 @@ class DspRuntimeConfig(
         return enabled && other.enabled && changed.isNotEmpty() && changed.all {
             it == DspRuntimeField.MACRO_TONE || it == DspRuntimeField.SMART_LOUDNESS ||
                 it == DspRuntimeField.DYNAMIC_BASS || it == DspRuntimeField.COMPRESSOR ||
-                it == DspRuntimeField.LIMITER || it == DspRuntimeField.DYNAMIC_EQ ||
-                it == DspRuntimeField.SPEED_COMPENSATION
+                it == DspRuntimeField.LIMITER || it == DspRuntimeField.DYNAMIC_EQ
         } && DspUpdatePlanner.canHotDynamics(this, other) && DspUpdatePlanner.canHotDynamicEq(this, other)
     }
 
@@ -151,7 +150,6 @@ internal fun DspRuntimeConfig.failureFallbackPreampDb(format: DspAudioFormat): D
     val stereoWidthDb = if (advancedMs.enabled) 0.0 else 20.0 * log10(maxOf(1.0, combinedWidth))
     val studioToneBoostDb = macroTone.conservativeBoostDb() + smartLoudness.conservativeBoostDb()
     val dynamicBassBoostDb = if (dynamicBass.enabled) dynamicBass.maxBoostDb * dynamicBass.strength else 0.0
-    val speedCompensationBoostDb = speedCompensation.reservedBoostDb
     val advancedMsBoostDb = advancedMs.worstCaseBoostDb
     val harmonicBoostDb = harmonic.worstCaseBoostDb.coerceAtLeast(0.0)
     val convolverBoostDb = convolver.impulseResponse
@@ -161,7 +159,7 @@ internal fun DspRuntimeConfig.failureFallbackPreampDb(format: DspAudioFormat): D
     val worstCasePeakDb = gainDb + eqBoostDb + bassBoostDb + compressorMakeupDb +
         multibandMakeupDb + dynamicBoostDb + seatTrimDb + stereoWidthDb +
         studioToneBoostDb + dynamicBassBoostDb + advancedMsBoostDb + harmonicBoostDb +
-        convolverBoostDb + speedCompensationBoostDb + autoHeadroomMarginDb
+        convolverBoostDb + autoHeadroomMarginDb
     val reductionDb = worstCasePeakDb.coerceAtLeast(0.0)
     return (gainDb - reductionDb).coerceIn(-700.0, 0.0)
 }

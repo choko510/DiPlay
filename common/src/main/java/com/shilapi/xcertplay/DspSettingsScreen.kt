@@ -113,6 +113,7 @@ import com.shilapi.xcertplay.media.dsp.DspSeatPreset
 import com.shilapi.xcertplay.media.dsp.DspRendererApplyPhase
 import com.shilapi.xcertplay.media.dsp.DspRendererApplyStatus
 import com.shilapi.xcertplay.media.dsp.DspRendererApplyWarning
+import com.shilapi.xcertplay.media.dsp.DspSpeedCompensationApplied
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -362,6 +363,7 @@ internal fun DspSettingsScreen(
     var rendererApplyStatus by remember(runtime) { mutableStateOf(runtime.configProvider.rendererApplyStatus()) }
     var speedSettings by remember(runtime) { mutableStateOf(runtime.speedCompensation.settings()) }
     var speedStatus by remember(runtime) { mutableStateOf(runtime.speedCompensation.status()) }
+    var speedApplied by remember(runtime) { mutableStateOf<DspSpeedCompensationApplied?>(null) }
     SideEffect {
         if (!studioOperationPending) {
             val candidate = studioSession.preview.copy(
@@ -403,6 +405,7 @@ internal fun DspSettingsScreen(
                 volumeReading = runtime.studioVolumeReading()
                 playbackSampleRateHz = runtime.activePlaybackSampleRateHz()
                 speedStatus = runtime.speedCompensation.status()
+                speedApplied = runtime.configProvider.speedCompensationApplied()
                 delay(RENDERER_APPLY_STATUS_POLL_INTERVAL_MS)
             }
         }
@@ -1173,9 +1176,8 @@ internal fun DspSettingsScreen(
                         settings = speedSettings,
                         state = DspSpeedCompensationPaneState(
                             status = speedStatus,
-                            rendererStatus = rendererApplyStatus,
                             dspMasterEnabled = dspEnabled,
-                            autoHeadroomEnabled = profile.autoHeadroomEnabled,
+                            applied = speedApplied,
                         ),
                         enabled = !operationPending,
                         onSettingsChange = { updated ->
@@ -1183,7 +1185,7 @@ internal fun DspSettingsScreen(
                             runtime.speedCompensation.previewSettings(updated)
                         },
                         onSettingsChangeFinished = {
-                            runtime.speedCompensation.updateSettings(speedSettings)
+                            runtime.speedCompensation.updateSettings(runtime.speedCompensation.settings())
                         },
                         onReset = {
                             runtime.speedCompensation.resetSettings()

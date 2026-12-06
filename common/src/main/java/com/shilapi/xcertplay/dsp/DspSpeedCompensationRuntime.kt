@@ -17,6 +17,7 @@ import com.shilapi.xcertplay.speed.SpeedSource
 import com.shilapi.xcertplay.speed.SpeedSourceStatus
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 
 internal data class DspSpeedCompensationStatus(
     val state: SpeedCompensationState,
@@ -57,6 +58,10 @@ internal class DspSpeedCompensationRuntime(
     private val hostCount = AtomicInteger(0)
     private val running = AtomicBoolean(false)
     private var sourceSubscribed = false
+    private var permissionBlocked = false
+    private var nextSourceAttemptNanos = 0L
+    private var lastPublishedAttenuationDb = Double.NaN
+    private var publishSequence = 0L
     private val ticker = object : Runnable {
         override fun run() {
             forwardSourceStatus()
@@ -134,10 +139,15 @@ internal class DspSpeedCompensationRuntime(
     /** Call after a runtime permission dialog so the source can retry immediately. */
     fun onLocationPermissionResult() {
         if (!hasLocationPermission()) {
+            permissionBlocked = true
             controller.onGpsStatus(
                 SpeedSourceStatus(SpeedGpsState.PERMISSION_DENIED, rejectReason = "permission_denied"),
             )
         }
+        // Re-subscribe from a clean source instead of reusing a listener that may have been
+        // removed by the system when the permission changed.
+        nextSourceAttemptNanos = 0L
+        stopSource()
         refresh()
     }
 
@@ -162,17 +172,23 @@ internal class DspSpeedCompensationRuntime(
         if (controller.isStarted()) controller.stop()
     }
 
-    /**
-     * GPS is only subscribed while real speed can actually drive the layer: never in test mode,
-     * never without a host, and never while the gains are just fading out.
-     */
+    /** GPS is only subscribed while real speed can actually drive the layer. */
     private fun updateSourceSubscription() {
         val state = controller.state()
         val wantsGps = state.settings.active && !state.testMode &&
             hostCount.get() > 0
         if (wantsGps) {
-            if (!sourceSubscribed) {
+            // Do not hammer a permanently denied source: the permission result callback
+            // restarts it, and a later permission grant is picked up on the next tick.
+            if (permissionBlocked && hasLocationPermission()) permissionBlocked = false
+            val now = nowNanos()
+            if (!sourceSubscribed && !permissionBlocked && now >= nextSourceAttemptNanos) {
                 sourceSubscribed = source.start { fix -> onFix(fix) }
+                if (!sourceSubscribed) {
+                    // A disabled provider can stay disabled for minutes; retry slowly rather than
+                    // running provider checks on every 200 ms tick.
+                    nextSourceAttemptNanos = now + SOURCE_RETRY_INTERVAL_NANOS
+                }
             }
             return
         }
@@ -180,26 +196,29 @@ internal class DspSpeedCompensationRuntime(
     }
 
     private fun stopSource() {
+        nextSourceAttemptNanos = 0L
         if (!sourceSubscribed) return
         sourceSubscribed = false
         source.stop()
     }
 
-    /**
-     * The controller also keeps running while compensation gains are still fading out, so that
-     * switching the feature off never snaps the audio level back instantly.
-     */
     private fun keepRunning(): Boolean {
         return isLive(controller.state())
     }
 
     /**
-     * Keep ticking while a host needs the feature or the relative gain is fading.
+     * Keep ticking while a host needs the feature or the relative gain is fading. At rest the
+     * gains are legitimately 0 dB, so liveness must come from the feature/host state, not from
+     * a non-neutral gain; otherwise the GPS subscription would stop and never see departure.
      */
     private fun isLive(state: SpeedCompensationState): Boolean {
         if (!dspEnabledProvider()) return false
         val hostAvailable = hostCount.get() > 0 || state.testMode
-        return (state.settings.active && hostAvailable) || !state.gains.isNeutral
+        // Without a host the layer must stop even while its gain is still fading: the published
+        // attenuation is already zero, and keeping the ticker alive would leave a 5 Hz handler
+        // running forever after the last screen goes away.
+        if (!hostAvailable) return false
+        return state.settings.active || !state.gains.isNeutral
     }
 
     private fun onFix(fix: SpeedFix) {
@@ -213,23 +232,34 @@ internal class DspSpeedCompensationRuntime(
      */
     private fun forwardSourceStatus() {
         if (controller.state().testMode) return
-        controller.onGpsStatus(source.status())
+        val status = source.status()
+        if (status.state == SpeedGpsState.PERMISSION_DENIED) {
+            // The OS may keep delivering callbacks until the listener is removed. Drop it so a
+            // later grant starts from a fresh fix instead of the speed from before revocation.
+            permissionBlocked = true
+            stopSource()
+        } else if (hasLocationPermission()) {
+            permissionBlocked = false
+        }
+        controller.onGpsStatus(status)
     }
 
     private fun onConfigurationChanged(state: SpeedCompensationState) {
-        // Manual volume is the ceiling. At rest or on GPS loss, use the stopped
-        // listening level. Speed releases attenuation rather than boosting PCM.
+        // Manual volume is the ceiling. At rest, apply the full stopped attenuation; as speed
+        // rises, release it. GPS loss releases to unity rather than holding a stale speed.
         val active = controller.isStarted() && dspEnabledProvider() && state.settings.active &&
             (hostCount.get() > 0 || state.testMode)
         val range = if (active) state.settings.curve.maxVolumeDb else 0.0
         val attenuation = (range - state.gains.volumeDb).coerceIn(0.0, range)
-        publishConfig(DspSpeedCompensationConfig(
-            enabled = attenuation > 0.0,
-            outputAttenuationDb = attenuation,
-        ))
+        if (abs(attenuation - lastPublishedAttenuationDb) < ATTENUATION_EPSILON_DB) return
+        lastPublishedAttenuationDb = attenuation
+        publishSequence++
+        publishConfig(DspSpeedCompensationConfig.fromAttenuationDb(attenuation, publishSequence))
     }
 
     private companion object {
         const val TICK_INTERVAL_MS = 200L
+        const val SOURCE_RETRY_INTERVAL_NANOS = 1_000_000_000L
+        const val ATTENUATION_EPSILON_DB = 0.001
     }
 }

@@ -2,6 +2,7 @@ package com.shilapi.xcertplay.dsp
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import com.shilapi.xcertplay.speed.SpeedCompensationCurve
 import com.shilapi.xcertplay.speed.SpeedCompensationPreset
 import com.shilapi.xcertplay.speed.SpeedCompensationSettings
@@ -10,9 +11,13 @@ import com.shilapi.xcertplay.speed.SpeedCurvePoint
 /**
  * Persists the speed compensation settings.
  *
- * The saved DSP profile is never touched: only the feature toggles, the preset, and the
+ * The saved DSP profile is never touched: only the feature toggle, the preset, and the
  * custom curve are stored here. Corrupt or unknown data falls back to the defaults
  * (master OFF) instead of throwing, and no location data is written.
+ *
+ * Schema 2 is volume-only. Loading a schema 1 file drops the legacy speed EQ values and
+ * rewrites the curve on the current six editor points, so an old EQ setting can never
+ * become effective again.
  */
 internal class DspSpeedCompensationStore(
     context: Context,
@@ -21,49 +26,65 @@ internal class DspSpeedCompensationStore(
 ) {
     private val preferences = preferences
 
-    fun load(): SpeedCompensationSettings =
-        runCatching { loadOrNull() }.getOrNull() ?: SpeedCompensationSettings()
+    fun load(): SpeedCompensationSettings {
+        val migrated = runCatching {
+            preferences.getInt(KEY_SCHEMA, 0) == LEGACY_SCHEMA_VERSION
+        }.getOrDefault(false)
+        val settings = runCatching { loadOrNull() }.getOrNull() ?: SpeedCompensationSettings()
+        if (migrated) runCatching { save(settings) }
+        return settings
+    }
 
     private fun loadOrNull(): SpeedCompensationSettings {
         val schema = preferences.getInt(KEY_SCHEMA, SCHEMA_VERSION)
-        if (schema != SCHEMA_VERSION) {
-            // No released older schema exists yet. Unknown versions fall back to safe defaults
-            // rather than guessing at incompatible data.
+        if (schema != SCHEMA_VERSION && schema != LEGACY_SCHEMA_VERSION) {
+            // Unknown versions fall back to safe defaults rather than guessing at incompatible data.
             return SpeedCompensationSettings()
         }
         val preset = runCatching {
             SpeedCompensationPreset.valueOf(preferences.getString(KEY_PRESET, null) ?: return@runCatching null)
         }.getOrNull() ?: return SpeedCompensationSettings()
-        val curve = loadCurve() ?: SpeedCompensationCurve.STANDARD
+        val legacyVolumeEnabled = schema == LEGACY_SCHEMA_VERSION &&
+            preferences.getBoolean(KEY_VOLUME_ENABLED, true)
+        val curve = loadCurve()?.volumeOnly()?.normalizedToDefaultSpeeds() ?: SpeedCompensationCurve.STANDARD
         return SpeedCompensationSettings(
-            masterEnabled = preferences.getBoolean(KEY_MASTER_ENABLED, false),
-            volumeEnabled = preferences.getBoolean(KEY_VOLUME_ENABLED, true),
-            eqEnabled = false,
+            masterEnabled = preset != SpeedCompensationPreset.OFF &&
+                preferences.getBoolean(KEY_MASTER_ENABLED, false) &&
+                (schema != LEGACY_SCHEMA_VERSION || legacyVolumeEnabled),
             preset = preset,
-            customCurve = curve.volumeOnly(),
+            customCurve = curve,
         )
     }
 
     fun save(settings: SpeedCompensationSettings) {
-        val editor = preferences.edit()
-            .putInt(KEY_SCHEMA, SCHEMA_VERSION)
-            .putBoolean(KEY_MASTER_ENABLED, settings.masterEnabled)
-            .putBoolean(KEY_VOLUME_ENABLED, settings.volumeEnabled)
-            .putBoolean(KEY_EQ_ENABLED, false)
-            .putString(KEY_PRESET, settings.preset.name)
-            .putInt(KEY_POINT_COUNT, settings.customCurve.points.size)
-        settings.customCurve.volumeOnly().points.forEachIndexed { index, point ->
-            editor.putLong("${KEY_POINT_PREFIX}${index}_speed", point.speedKmh.toRawBits())
-            editor.putLong("${KEY_POINT_PREFIX}${index}_volume", point.volumeDb.toRawBits())
-            editor.putLong("${KEY_POINT_PREFIX}${index}_low", point.lowDb.toRawBits())
-            editor.putLong("${KEY_POINT_PREFIX}${index}_mid", point.midDb.toRawBits())
-            editor.putLong("${KEY_POINT_PREFIX}${index}_high", point.highDb.toRawBits())
+        val curve = settings.customCurve.volumeOnly().normalizedToDefaultSpeeds()
+        preferences.edit {
+            putInt(KEY_SCHEMA, SCHEMA_VERSION)
+            putBoolean(KEY_MASTER_ENABLED, settings.masterEnabled)
+            putString(KEY_PRESET, settings.preset.name)
+            putInt(KEY_POINT_COUNT, curve.points.size)
+            remove(KEY_VOLUME_ENABLED)
+            remove(KEY_EQ_ENABLED)
+            curve.points.forEachIndexed { index, point ->
+                putLong("${KEY_POINT_PREFIX}${index}_speed", point.speedKmh.toRawBits())
+                putLong("${KEY_POINT_PREFIX}${index}_volume", point.volumeDb.toRawBits())
+                remove("${KEY_POINT_PREFIX}${index}_low")
+                remove("${KEY_POINT_PREFIX}${index}_mid")
+                remove("${KEY_POINT_PREFIX}${index}_high")
+            }
+            // Remove any trailing legacy points, including their old EQ bands.
+            for (index in curve.points.size until MAX_POINTS) {
+                remove("${KEY_POINT_PREFIX}${index}_speed")
+                remove("${KEY_POINT_PREFIX}${index}_volume")
+                remove("${KEY_POINT_PREFIX}${index}_low")
+                remove("${KEY_POINT_PREFIX}${index}_mid")
+                remove("${KEY_POINT_PREFIX}${index}_high")
+            }
         }
-        editor.apply()
     }
 
     fun reset() {
-        preferences.edit().clear().apply()
+        preferences.edit { clear() }
     }
 
     private fun loadCurve(): SpeedCompensationCurve? = runCatching {
@@ -73,9 +94,6 @@ internal class DspSpeedCompensationStore(
             SpeedCurvePoint(
                 speedKmh = readDouble(index, "speed"),
                 volumeDb = readDouble(index, "volume"),
-                lowDb = readDouble(index, "low"),
-                midDb = readDouble(index, "mid"),
-                highDb = readDouble(index, "high"),
             )
         }
         SpeedCompensationCurve(points)
@@ -86,7 +104,8 @@ internal class DspSpeedCompensationStore(
 
     private companion object {
         const val PREFERENCES_NAME = "diplay_speed_compensation"
-        const val SCHEMA_VERSION = 1
+        const val SCHEMA_VERSION = 2
+        const val LEGACY_SCHEMA_VERSION = 1
         const val MAX_POINTS = 16
         const val KEY_SCHEMA = "schema_version"
         const val KEY_MASTER_ENABLED = "master_enabled"

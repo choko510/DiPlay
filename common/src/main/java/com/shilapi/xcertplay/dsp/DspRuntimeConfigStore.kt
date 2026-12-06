@@ -5,6 +5,7 @@ import com.shilapi.xcertplay.media.dsp.DspConfigSnapshot
 import com.shilapi.xcertplay.media.dsp.DspRendererApplyPhase
 import com.shilapi.xcertplay.media.dsp.DspRendererApplyStatus
 import com.shilapi.xcertplay.media.dsp.DspRuntimeConfig
+import com.shilapi.xcertplay.media.dsp.DspSpeedCompensationApplied
 import com.shilapi.xcertplay.media.dsp.DspSpeedCompensationConfig
 import java.io.Closeable
 import java.util.concurrent.ConcurrentHashMap
@@ -19,6 +20,11 @@ internal class DspRuntimeConfigStore(initialConfig: DspRuntimeConfig = DspRuntim
     private val studioLocalWarmAllowed = AtomicBoolean(false)
     private val rendererApplyState = AtomicReference(RendererApplyState(null, null))
     private val listeners = CopyOnWriteArrayList<(DspConfigSnapshot) -> Unit>()
+    private val speedListeners = CopyOnWriteArrayList<(DspSpeedCompensationConfig) -> Unit>()
+    @Volatile private var appliedSpeedSequence = 0L
+    @Volatile private var appliedSpeedCurrent = 1.0
+    @Volatile private var appliedSpeedTarget = 1.0
+    @Volatile private var hasAppliedSpeed = false
     private val playbackSampleRates = ConcurrentHashMap<Any, PlaybackSampleRate>()
     private val nextPlaybackSampleRateRevision = AtomicLong()
 
@@ -104,6 +110,12 @@ internal class DspRuntimeConfigStore(initialConfig: DspRuntimeConfig = DspRuntim
         return Closeable { listeners.remove(listener) }
     }
 
+    override fun addSpeedCompensationListener(listener: (DspSpeedCompensationConfig) -> Unit): Closeable {
+        speedListeners.add(listener)
+        runCatching { listener(current.get().config.speedCompensation) }
+        return Closeable { speedListeners.remove(listener) }
+    }
+
     fun update(config: DspRuntimeConfig) {
         // Speed compensation is transient runtime state owned by this store; it is layered on
         // top of whatever the profile/workspace update produced so a profile save can never
@@ -111,11 +123,46 @@ internal class DspRuntimeConfigStore(initialConfig: DspRuntimeConfig = DspRuntim
         merge { snapshot -> config.withSpeedCompensationIfDifferent(snapshot.config.speedCompensation) }
     }
 
+    /**
+     * Speed is a separate control channel: it updates the config snapshot without changing the
+     * generation or the renderer apply status. Pipeline preparation, HOT ACKs, and AudioTrack
+     * rebuilds therefore cannot be triggered by a speed change.
+     */
     fun updateSpeedCompensation(config: DspSpeedCompensationConfig) {
-        merge { snapshot -> snapshot.config.withSpeedCompensationIfDifferent(config) }
+        while (true) {
+            val snapshot = current.get()
+            if (snapshot.config.speedCompensation == config) return
+            val target = snapshot.config.withSpeedCompensation(config)
+            val next = DspConfigSnapshot(snapshot.generation, target)
+            if (current.compareAndSet(snapshot, next)) {
+                speedListeners.forEach { listener -> runCatching { listener(config) } }
+                return
+            }
+        }
     }
 
-    fun speedCompensation(): DspSpeedCompensationConfig = current.get().config.speedCompensation
+    override fun speedCompensation(): DspSpeedCompensationConfig = current.get().config.speedCompensation
+
+    override fun reportSpeedCompensationApplied(sequence: Long, currentLinearGain: Double, targetLinearGain: Double) {
+        if (sequence < 0L || !currentLinearGain.isFinite() || !targetLinearGain.isFinite()) return
+        if (currentLinearGain !in DspSpeedCompensationConfig.MIN_LINEAR_GAIN..1.0 ||
+            targetLinearGain !in DspSpeedCompensationConfig.MIN_LINEAR_GAIN..1.0
+        ) return
+        appliedSpeedSequence = sequence
+        appliedSpeedCurrent = currentLinearGain
+        appliedSpeedTarget = targetLinearGain
+        hasAppliedSpeed = true
+    }
+
+    override fun clearSpeedCompensationApplied() {
+        hasAppliedSpeed = false
+    }
+
+    override fun speedCompensationApplied(): DspSpeedCompensationApplied? = if (hasAppliedSpeed) {
+        DspSpeedCompensationApplied(appliedSpeedSequence, appliedSpeedCurrent, appliedSpeedTarget)
+    } else {
+        null
+    }
 
     private fun DspRuntimeConfig.withSpeedCompensationIfDifferent(
         speedCompensation: DspSpeedCompensationConfig,

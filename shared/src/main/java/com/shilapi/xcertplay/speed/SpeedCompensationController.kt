@@ -9,14 +9,8 @@ import kotlin.math.exp
  */
 data class SpeedCompensationGains(
     val volumeDb: Double = 0.0,
-    val lowDb: Double = 0.0,
-    val midDb: Double = 0.0,
-    val highDb: Double = 0.0,
 ) {
-    val isNeutral: Boolean
-        get() = volumeDb == 0.0 && lowDb == 0.0 && midDb == 0.0 && highDb == 0.0
-
-    val worstCaseBoostDb: Double get() = volumeDb + lowDb + midDb + highDb
+    val isNeutral: Boolean get() = volumeDb == 0.0
 
     companion object {
         val NEUTRAL = SpeedCompensationGains()
@@ -33,8 +27,9 @@ data class SpeedCompensationState(
     val settings: SpeedCompensationSettings = SpeedCompensationSettings(),
     val lastFixNanos: Long = Long.MIN_VALUE,
     val speedAccuracyMetersPerSecond: Double? = null,
-    val boostAllowed: Boolean = true,
     val sourceBlocked: Boolean = false,
+    val rawSpeedKmh: Double? = null,
+    val fixAgeSeconds: Double? = null,
 ) {
     val active: Boolean get() = settings.active || !gains.isNeutral
 }
@@ -45,8 +40,9 @@ data class SpeedCompensationState(
  * Responsibilities are deliberately narrow: it never touches AudioTrack, the system
  * volume, or the saved DSP profile. Sampling (GPS), estimation (time based smoothing and
  * staleness), and DSP application (throttled gain targets) each run on their own time
- * scale. A feature that is switched off, or whose GPS input goes stale, decays the gains
- * smoothly to 0 dB instead of stopping abruptly.
+ * scale. Gains are the amount of stopped-vehicle attenuation that has been released, so a
+ * stale or unavailable GPS smoothly releases back to the unattenuated manual volume instead
+ * of holding an old speed forever.
  */
 class SpeedCompensationController(
     private val estimator: SpeedEstimator = SpeedEstimator(),
@@ -67,9 +63,8 @@ class SpeedCompensationController(
     private var lastEmittedGains = SpeedCompensationGains.NEUTRAL
     private var lastFixNanos = Long.MIN_VALUE
     private var lastSpeedAccuracy: Double? = null
+    private var lastRawSpeedKmh: Double? = null
     private var started = false
-    private var boostAllowed = true
-    private var boostPrimed = true
     private var sourceBlocked = false
 
     fun start() {
@@ -81,12 +76,17 @@ class SpeedCompensationController(
             estimator.reset()
             lastTickNanos = Long.MIN_VALUE
             lastEmitNanos = Long.MIN_VALUE
-            lastEmittedGains = SpeedCompensationGains.NEUTRAL
+            // Until a valid fix arrives, release the attenuation instead of assuming the vehicle
+            // is stopped. A fresh 0 km/h fix then fades the stopped-vehicle attenuation in.
+            val release = SpeedCompensationGains(settings.curve.maxVolumeDb)
+            gains = release
+            lastEmittedGains = release
             estimate = SpeedEstimate(0.0, stopped = true, stale = true)
             gpsState = SpeedGpsState.WAITING_FIX
             sourceBlocked = false
             lastFixNanos = Long.MIN_VALUE
             lastSpeedAccuracy = null
+            lastRawSpeedKmh = null
         }
         publish(force = true)
     }
@@ -101,6 +101,9 @@ class SpeedCompensationController(
             estimate = SpeedEstimate(0.0, stopped = true, stale = true)
             testSpeedKmh = null
             gpsState = SpeedGpsState.STOPPED
+            lastFixNanos = Long.MIN_VALUE
+            lastSpeedAccuracy = null
+            lastRawSpeedKmh = null
         }
         publish(force = true)
     }
@@ -110,7 +113,15 @@ class SpeedCompensationController(
     fun updateSettings(settings: SpeedCompensationSettings) {
         synchronized(lock) {
             if (this.settings == settings) return
+            val wasActive = this.settings.active
             this.settings = settings
+            if (!wasActive && settings.active) {
+                // Start enabling from the unattenuated manual volume and fade the stopped-vehicle
+                // attenuation in; never jump straight to full attenuation.
+                val release = SpeedCompensationGains(settings.curve.maxVolumeDb)
+                gains = release
+                lastEmittedGains = release
+            }
         }
         publish(force = true)
     }
@@ -127,6 +138,7 @@ class SpeedCompensationController(
                 estimate = SpeedEstimate(0.0, stopped = true, stale = true)
                 lastFixNanos = Long.MIN_VALUE
                 lastSpeedAccuracy = null
+                lastRawSpeedKmh = null
             }
             sourceBlocked = status.state.blocksBoost
         }
@@ -135,12 +147,13 @@ class SpeedCompensationController(
     fun onFix(fix: SpeedFix) {
         synchronized(lock) {
             if (testSpeedKmh != null || sourceBlocked || !started) return
-            if (fix.elapsedRealtimeNanos > lastFixNanos) lastFixNanos = fix.elapsedRealtimeNanos
-            lastSpeedAccuracy = fix.speedAccuracyMetersPerSecond
             if (fix.speedKmh == null) {
-                // A rejected fix does not extend freshness; staleness handles the decay.
+                // A rejected fix must not extend freshness or replace the last valid accuracy.
                 return
             }
+            if (fix.elapsedRealtimeNanos > lastFixNanos) lastFixNanos = fix.elapsedRealtimeNanos
+            lastSpeedAccuracy = fix.speedAccuracyMetersPerSecond
+            lastRawSpeedKmh = fix.speedKmh
             estimate = estimator.onSample(fix.speedKmh, fix.elapsedRealtimeNanos)
             gpsState = SpeedGpsState.RECEIVING
         }
@@ -163,32 +176,6 @@ class SpeedCompensationController(
                 estimator.reset()
                 estimate = SpeedEstimate(0.0, stopped = true, stale = true)
             }
-        }
-        publish(force = true)
-    }
-
-    /**
-     * Gates every applied gain, e.g. while Auto Headroom is disabled and the boost cannot be
-     * matched by a reserved preamp attenuation. Disallowed gains ramp down like a normal target.
-     */
-    fun setBoostAllowed(allowed: Boolean) {
-        synchronized(lock) {
-            if (boostAllowed == allowed) return
-            boostAllowed = allowed
-        }
-        publish(force = true)
-    }
-
-    fun isBoostAllowed(): Boolean = synchronized(lock) { boostAllowed }
-
-    /**
-     * Holds the boost until the reserved headroom has actually been applied to the renderer, so
-     * an attenuation step never lands on top of an already boosted signal.
-     */
-    fun setBoostPrimed(primed: Boolean) {
-        synchronized(lock) {
-            if (boostPrimed == primed) return
-            boostPrimed = primed
         }
         publish(force = true)
     }
@@ -219,26 +206,14 @@ class SpeedCompensationController(
             // No time has elapsed on the first tick after start: keep the current gains and let
             // the following ticks ramp smoothly instead of snapping to the target.
             val alpha = if (dt <= 0.0) 0.0 else 1.0 - exp(-dt / smoothingTimeConstantSeconds)
-            val previous = gains
-            gains = SpeedCompensationGains(
-                volumeDb = step(previous.volumeDb, target.volumeDb, alpha),
-                lowDb = step(previous.lowDb, target.lowDb, alpha),
-                midDb = step(previous.midDb, target.midDb, alpha),
-                highDb = step(previous.highDb, target.highDb, alpha),
-            )
+            gains = SpeedCompensationGains(step(gains.volumeDb, target.volumeDb, alpha))
             // Compare against the last value the DSP actually received, not against the previous
             // tick: a long tail of sub-threshold steps would otherwise never be published.
-            val delta = maxOf(
-                abs(gains.volumeDb - lastEmittedGains.volumeDb),
-                abs(gains.lowDb - lastEmittedGains.lowDb),
-                abs(gains.midDb - lastEmittedGains.midDb),
-                abs(gains.highDb - lastEmittedGains.highDb),
-            )
-            val becameNeutral = !previous.isNeutral && gains.isNeutral
+            val delta = abs(gains.volumeDb - lastEmittedGains.volumeDb)
             val intervalElapsed = lastEmitNanos == Long.MIN_VALUE ||
                 nowNanos - lastEmitNanos >= minimumEmitIntervalNanos
             val settled = gains == target && gains != lastEmittedGains
-            changed = becameNeutral || (intervalElapsed && (delta >= minimumEmitDeltaDb || settled))
+            changed = intervalElapsed && (delta >= minimumEmitDeltaDb || settled)
             if (changed) {
                 lastEmitNanos = nowNanos
                 lastEmittedGains = gains
@@ -258,8 +233,13 @@ class SpeedCompensationController(
             settings = settings,
             lastFixNanos = lastFixNanos,
             speedAccuracyMetersPerSecond = lastSpeedAccuracy,
-            boostAllowed = boostAllowed,
             sourceBlocked = sourceBlocked,
+            rawSpeedKmh = lastRawSpeedKmh,
+            fixAgeSeconds = if (lastFixNanos != Long.MIN_VALUE && lastTickNanos != Long.MIN_VALUE) {
+                ((lastTickNanos - lastFixNanos).coerceAtLeast(0L)) / NANOS_PER_SECOND
+            } else {
+                null
+            },
         )
     }
 
@@ -281,15 +261,15 @@ class SpeedCompensationController(
     }
 
     private fun targetGains(settings: SpeedCompensationSettings, estimate: SpeedEstimate): SpeedCompensationGains {
-        if (!boostAllowed || !boostPrimed || (sourceBlocked && testSpeedKmh == null) || !settings.active || !estimate.usable) {
-            return SpeedCompensationGains.NEUTRAL
-        }
+        if (!settings.active) return SpeedCompensationGains.NEUTRAL
+        val release = SpeedCompensationGains(settings.curve.maxVolumeDb)
+        // No usable speed: release to the manual volume instead of holding a stale attenuation.
+        if (sourceBlocked && testSpeedKmh == null) return release
+        if (!estimate.usable) return release
         if (estimate.stopped) return SpeedCompensationGains.NEUTRAL
-        val speed = estimate.speedKmh ?: return SpeedCompensationGains.NEUTRAL
-        val curve = settings.curve
-        return SpeedCompensationGains(
-            volumeDb = if (settings.volumeActive) curve.volumeDbAt(speed) else 0.0,
-        )
+        val speed = estimate.speedKmh ?: return release
+        val maximum = settings.curve.maxVolumeDb
+        return SpeedCompensationGains(settings.curve.volumeDbAt(speed).coerceIn(0.0, maximum))
     }
 
     private fun step(current: Double, target: Double, alpha: Double): Double {

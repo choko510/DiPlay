@@ -34,4 +34,6 @@
     <string name="dsp_module_compare_status">%1$sの比較側: %2$s。Renderer状態を確認してください。</string>
     <string name="dsp_module_compare_level_match_unavailable">Level Matchは未測定です。同一音源の測定区間がありません。</string>
     <string name="dsp_cancel">キャンセル</string>
+    <string name="dsp_speed_applied_gain">Native linear gain: %1$s → %2$s</string>
+    <string name="dsp_speed_raw_fix">GPS生値: %1$s km/h（Fix経過 %2$s 秒）</string>
 </resources>

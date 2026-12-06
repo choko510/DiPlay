@@ -135,7 +135,7 @@ static void process_peq_history(
     }
 }
 
-static const dsp_speed_comp_config disabled_speed_comp = {0, 0.0, 0.0, 0.0, 0.0};
+static const dsp_speed_comp_config disabled_speed_comp = {1.0};
 
 int dsp_graph_prepare(
     dsp_graph *graph,
@@ -238,7 +238,6 @@ static int studio_module_gains_are_settled(const dsp_graph *graph) {
         : 1.0;
     return graph->macro.ramp_frames_remaining <= 0 &&
         graph->smart_loudness.ramp_frames_remaining <= 0 &&
-        graph->speed_comp.ramp_frames_remaining <= 0 &&
         graph->dynamic_bass.current_gain <= dynamic_bass_gain_ceiling + 1.0e-6 &&
         !dsp_dynamics_hot_transition_pending(&graph->dynamics) &&
         !dsp_dynamic_eq_hot_transition_pending(&graph->dynamic_eq);
@@ -249,10 +248,19 @@ int dsp_graph_set_speed_comp_config(dsp_graph *graph, const dsp_speed_comp_confi
     return dsp_speed_comp_set_config(&graph->speed_comp, config);
 }
 
-int dsp_graph_apply_speed_comp_hot(dsp_graph *graph, const dsp_speed_comp_config *config) {
-    if (graph == NULL || config == NULL) return DSP_GRAPH_HOT_REJECTED;
-    if (!dsp_speed_comp_apply_hot(&graph->speed_comp, config)) return DSP_GRAPH_HOT_REJECTED;
+int dsp_graph_ramp_speed_comp_gain(dsp_graph *graph, double linear_gain) {
+    if (graph == NULL || !isfinite(linear_gain) || linear_gain < 0.5 || linear_gain > 1.0) {
+        return DSP_GRAPH_HOT_REJECTED;
+    }
+    const dsp_speed_comp_config config = {.linear_gain = linear_gain};
+    if (!dsp_speed_comp_apply_hot(&graph->speed_comp, &config)) return DSP_GRAPH_HOT_REJECTED;
     return DSP_GRAPH_HOT_APPLIED;
+}
+
+void dsp_graph_get_speed_comp_gains(const dsp_graph *graph, double *current, double *target) {
+    if (graph == NULL || current == NULL || target == NULL) return;
+    *current = graph->speed_comp.current_gain;
+    *target = graph->speed_comp.target_gain;
 }
 
 int dsp_graph_apply_studio_hot(
@@ -369,7 +377,6 @@ int dsp_graph_apply_hot(
 int dsp_graph_hot_transition_pending(const dsp_graph *graph) {
     if (graph == NULL) return 0;
     return graph->gain.ramp_remaining > 0 || graph->studio_gain_refund_pending ||
-        graph->speed_comp.ramp_frames_remaining > 0 ||
         !studio_module_gains_are_settled(graph);
 }
 
@@ -682,17 +689,13 @@ void dsp_graph_process(
         dsp_dynamics_process_compressor_frame(&graph->dynamics, &output_left, &output_right, (int)channels);
         dsp_multiband_process_frame(&graph->multiband, &output_left, &output_right, (int)channels);
         dsp_dynamic_eq_process_frame(&graph->dynamic_eq, &output_left, &output_right, (int)channels);
-        const int speed_attenuation_only = dsp_speed_comp_is_attenuation_only(&graph->speed_comp);
-        if (!speed_attenuation_only) {
-            dsp_speed_comp_process_frame(&graph->speed_comp, &output_left, &output_right, (int)channels);
-        }
         dsp_spatial_process_stereo(&graph->spatial, &output_left, &output_right, (int)channels);
         dsp_harmonic_process_frame(&graph->harmonic, &output_left, &output_right, (int)channels);
         dsp_convolver_process_frame(&graph->convolver, &output_left, &output_right, (int)channels);
         dsp_dynamics_process_limiter_frame(&graph->dynamics, &output_left, &output_right, (int)channels);
-        if (speed_attenuation_only) {
-            dsp_speed_comp_process_frame(&graph->speed_comp, &output_left, &output_right, (int)channels);
-        }
+        // Speed volume is a scalar cap after the limiter. It is never part of the user EQ or
+        // dynamics and cannot ask the limiter for more gain.
+        dsp_speed_comp_process_frame(&graph->speed_comp, &output_left, &output_right, (int)channels);
         if (!isfinite(output_left)) {
             output_left = 0.0f;
             if (non_finite_output != NULL) {
@@ -728,5 +731,4 @@ void dsp_graph_process(
     dsp_macro_flush_denormals(&graph->macro);
     dsp_smart_loudness_flush_denormals(&graph->smart_loudness);
     dsp_dynamic_bass_flush_denormals(&graph->dynamic_bass);
-    dsp_speed_comp_flush_denormals(&graph->speed_comp);
 }

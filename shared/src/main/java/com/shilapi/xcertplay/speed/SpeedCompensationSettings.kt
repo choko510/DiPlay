@@ -9,37 +9,36 @@ enum class SpeedCompensationPreset {
 }
 
 /**
- * User facing speed compensation settings. Only [masterEnabled] gates the feature; the
- * volume and EQ layers can be disabled independently and the preset picker is independent
- * from the saved DSP profile, so speed changes never touch the user's EQ or presets.
+ * User facing speed compensation settings. Speed only controls a single output attenuation:
+ * the user's EQ, Dynamic Bass, Smart Loudness, compressor, limiter, and time alignment are
+ * never modified. The preset picker is independent from the saved DSP profile.
  */
 data class SpeedCompensationSettings(
     val masterEnabled: Boolean = false,
-    val volumeEnabled: Boolean = true,
-    val eqEnabled: Boolean = false, // Legacy draft preference; never applied.
     val preset: SpeedCompensationPreset = SpeedCompensationPreset.OFF,
     val customCurve: SpeedCompensationCurve = SpeedCompensationCurve.STANDARD,
 ) {
     val curve: SpeedCompensationCurve = when (preset) {
-            SpeedCompensationPreset.OFF -> SpeedCompensationCurve.NEUTRAL
-            SpeedCompensationPreset.WEAK -> SpeedCompensationCurve.STANDARD.scaledBy(WEAK_FACTOR)
-            SpeedCompensationPreset.STANDARD -> SpeedCompensationCurve.STANDARD
-            SpeedCompensationPreset.STRONG -> SpeedCompensationCurve.STANDARD.scaledBy(STRONG_FACTOR)
-            SpeedCompensationPreset.CUSTOM -> customCurve.volumeOnly()
-        }
+        SpeedCompensationPreset.OFF -> SpeedCompensationCurve.NEUTRAL
+        SpeedCompensationPreset.WEAK -> SpeedCompensationCurve.STANDARD.scaledBy(WEAK_FACTOR)
+        SpeedCompensationPreset.STANDARD -> SpeedCompensationCurve.STANDARD
+        SpeedCompensationPreset.STRONG -> SpeedCompensationCurve.STANDARD.scaledBy(STRONG_FACTOR)
+        SpeedCompensationPreset.CUSTOM -> customCurve.normalizedToDefaultSpeeds()
+    }
 
-    val volumeActive: Boolean get() = masterEnabled && volumeEnabled && curve.maxVolumeDb > 0.0
+    val active: Boolean get() = masterEnabled && curve.maxVolumeDb > 0.0
 
-    val eqActive: Boolean get() = false
-    val active: Boolean get() = volumeActive
-
-    /** Maximum relative volume range, not a preamp reservation. */
-    val reservedBoostDb: Double get() = if (volumeActive) curve.maxVolumeDb else 0.0
+    /** Maximum release, and therefore the attenuation applied while stopped. */
+    val maxCompensationDb: Double get() = if (active) curve.maxVolumeDb else 0.0
 
     fun withPreset(preset: SpeedCompensationPreset): SpeedCompensationSettings {
         // Selecting a non-custom preset keeps the custom curve untouched so the user can
         // switch back to their edits without losing them.
-        return copy(preset = preset)
+        return if (preset == SpeedCompensationPreset.OFF) {
+            copy(masterEnabled = false, preset = preset)
+        } else {
+            copy(preset = preset)
+        }
     }
 
     /**
@@ -56,7 +55,10 @@ data class SpeedCompensationSettings(
     )
 
     fun withCustomCurve(curve: SpeedCompensationCurve): SpeedCompensationSettings =
-        copy(preset = SpeedCompensationPreset.CUSTOM, eqEnabled = false, customCurve = curve.volumeOnly())
+        copy(
+            preset = SpeedCompensationPreset.CUSTOM,
+            customCurve = curve.volumeOnly().normalizedToDefaultSpeeds(),
+        )
 
     fun resetToDefaults(): SpeedCompensationSettings = SpeedCompensationSettings()
 

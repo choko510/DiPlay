@@ -1,12 +1,12 @@
 package com.shilapi.xcertplay.dsp
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -27,26 +27,27 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.shilapi.xcertplay.host.R
-import com.shilapi.xcertplay.media.dsp.DspRendererApplyPhase
-import com.shilapi.xcertplay.media.dsp.DspRendererApplyStatus
+import com.shilapi.xcertplay.media.dsp.DspSpeedCompensationApplied
 import com.shilapi.xcertplay.speed.SpeedCompensationPreset
 import com.shilapi.xcertplay.speed.SpeedCompensationSettings
+import com.shilapi.xcertplay.speed.SpeedCompensationState
 import com.shilapi.xcertplay.speed.SpeedCurvePoint
 import com.shilapi.xcertplay.speed.SpeedGpsState
 import java.util.Locale
+import kotlin.math.abs
 
 internal data class DspSpeedCompensationPaneState(
     val status: DspSpeedCompensationStatus,
-    val rendererStatus: DspRendererApplyStatus?,
     val dspMasterEnabled: Boolean,
-    val autoHeadroomEnabled: Boolean = true,
+    val applied: DspSpeedCompensationApplied? = null,
 )
 
 /**
  * DSP Studio pane for the GPS driven speed layer.
  *
  * It only edits the transient speed settings; nothing here writes to the saved DSP profile,
- * EQ, presets, or workspaces.
+ * EQ, presets, or workspaces. The requested attenuation and the gain actually loaded by the
+ * native stage are shown separately so a slow GPS fix or a 250 ms native ramp is visible.
  */
 @Composable
 internal fun DspSpeedCompensationPane(
@@ -65,13 +66,17 @@ internal fun DspSpeedCompensationPane(
     val curve = settings.curve
     val pointIndex = selectedPointIndex.coerceIn(curve.points.indices)
     val point = curve.points[pointIndex]
-    val testMode = state.status.state.testMode
+    val testMode = speedState.testMode
+    val stopAttenuationDb = if (settings.active) curve.maxVolumeDb else 0.0
+    // Show the curve target for the current speed, not the controller's already-smoothed
+    // value: the latter is the target handed to the native stage and would make the
+    // requested/applied comparison meaningless while the layer is ramping.
+    val currentSpeedKmh = speedState.speedKmh
+    val requestedReleaseDb = requestedSpeedReleaseDb(settings, speedState)
+    val requestedAttenuationDb = stopAttenuationDb - requestedReleaseDb
 
     fun updatePoint(volume: Double) {
-        val minimum = curve.points.getOrNull(pointIndex - 1)?.volumeDb ?: 0.0
-        val maximum = curve.points.getOrNull(pointIndex + 1)?.volumeDb ?: SpeedCurvePoint.MAX_VOLUME_DB
-        val updated = curve.withPoint(pointIndex, point.speedKmh, volume.coerceIn(minimum, maximum), 0.0, 0.0, 0.0)
-        onSettingsChange(settings.withCustomCurve(updated))
+        onSettingsChange(settings.withCustomCurve(curve.withVolume(pointIndex, volume)))
     }
 
     Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -83,11 +88,7 @@ internal fun DspSpeedCompensationPane(
                 enabled = enabled,
                 modifier = Modifier.semantics {
                     contentDescription = "speed-adaptive-master"
-                    stateDescription = if (settings.masterEnabled) {
-                        "on"
-                    } else {
-                        "off"
-                    }
+                    stateDescription = if (settings.masterEnabled) "on" else "off"
                 },
                 onCheckedChange = { checked ->
                     onSettingsChange(settings.withMasterEnabled(checked))
@@ -119,14 +120,47 @@ internal fun DspSpeedCompensationPane(
         if (testMode) {
             Text(stringResource(R.string.dsp_speed_test_badge), style = MaterialTheme.typography.bodySmall)
         }
-        Text(stringResource(applyStateLabel(settings, state, speedState.speedKmh != null)))
+        Text(stringResource(applyStateLabel(settings, state, requestedAttenuationDb)))
         Text(
             stringResource(
-                R.string.dsp_speed_gains_summary,
-                formatDecimal(speedState.gains.volumeDb),
-                formatDecimal(if (settings.active) (curve.maxVolumeDb - speedState.gains.volumeDb).coerceIn(0.0, curve.maxVolumeDb) else 0.0),
+                R.string.dsp_speed_requested_summary,
+                formatDecimal(requestedAttenuationDb),
+                formatDecimal(requestedReleaseDb),
             ),
         )
+        state.applied?.let { applied ->
+            Text(
+                stringResource(
+                    R.string.dsp_speed_applied_summary,
+                    formatDecimal(applied.currentAttenuationDb),
+                    formatDecimal(applied.targetAttenuationDb),
+                ),
+            )
+            Text(
+                stringResource(
+                    R.string.dsp_speed_applied_gain,
+                    formatLinearGain(applied.currentLinearGain),
+                    formatLinearGain(applied.targetLinearGain),
+                ),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        speedState.rawSpeedKmh?.let { rawSpeed ->
+            Text(
+                stringResource(
+                    R.string.dsp_speed_raw_fix,
+                    formatDecimal(rawSpeed),
+                    speedState.fixAgeSeconds?.let(::formatDecimal) ?: "-",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        if (settings.active) {
+            Text(
+                stringResource(R.string.dsp_speed_stop_attenuation, formatDecimal(stopAttenuationDb)),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         if (state.status.locationPermissionGranted) {
             Text(
                 speedState.speedAccuracyMetersPerSecond?.let {
@@ -136,17 +170,6 @@ internal fun DspSpeedCompensationPane(
             )
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.dsp_speed_volume_switch), modifier = Modifier.weight(1f))
-            Switch(
-                checked = settings.volumeEnabled,
-                enabled = enabled,
-                onCheckedChange = { checked ->
-                    onSettingsChange(settings.copy(volumeEnabled = checked))
-                    onSettingsChangeFinished()
-                },
-            )
-        }
         Text(stringResource(R.string.dsp_speed_preset))
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -258,14 +281,14 @@ private fun gpsStateLabel(state: SpeedGpsState): Int = when (state) {
 private fun applyStateLabel(
     settings: SpeedCompensationSettings,
     state: DspSpeedCompensationPaneState,
-    hasSpeed: Boolean,
+    requestedAttenuationDb: Double,
 ): Int = when {
     !state.dspMasterEnabled -> R.string.dsp_speed_apply_dsp_off
     !settings.active -> R.string.dsp_speed_apply_stopped
-    state.rendererStatus?.phase == DspRendererApplyPhase.ACTIVE -> R.string.dsp_speed_apply_active
-    state.rendererStatus?.phase == DspRendererApplyPhase.DEFERRED -> R.string.dsp_speed_apply_deferred
-    state.rendererStatus == null && !hasSpeed -> R.string.dsp_speed_apply_stopped
-    else -> R.string.dsp_speed_apply_preparing
+    state.applied == null -> R.string.dsp_speed_apply_preparing
+    abs(state.applied.targetAttenuationDb - requestedAttenuationDb) > 0.1 -> R.string.dsp_speed_apply_adjusting
+    state.applied.converged -> R.string.dsp_speed_apply_active
+    else -> R.string.dsp_speed_apply_adjusting
 }
 
 private fun presetLabel(preset: SpeedCompensationPreset): Int = when (preset) {
@@ -276,7 +299,21 @@ private fun presetLabel(preset: SpeedCompensationPreset): Int = when (preset) {
     SpeedCompensationPreset.CUSTOM -> R.string.dsp_speed_preset_custom
 }
 
+internal fun requestedSpeedReleaseDb(
+    settings: SpeedCompensationSettings,
+    state: SpeedCompensationState,
+): Double {
+    if (!settings.active) return 0.0
+    val stopAttenuationDb = settings.curve.maxVolumeDb
+    // No usable speed (waiting, stale, or source blocked) releases to the manual volume.
+    if (!state.testMode && state.sourceBlocked) return stopAttenuationDb
+    val speed = state.speedKmh ?: return stopAttenuationDb
+    if (state.stopped) return 0.0
+    return settings.curve.volumeDbAt(speed).coerceIn(0.0, stopAttenuationDb)
+}
+
 private fun formatDecimal(value: Double): String = String.format(Locale.ROOT, "%.1f", value)
+private fun formatLinearGain(value: Double): String = String.format(Locale.ROOT, "%.3f", value)
 
 private fun formatSpeed(value: Double): String = if (value == value.toLong().toDouble()) {
     value.toLong().toString()

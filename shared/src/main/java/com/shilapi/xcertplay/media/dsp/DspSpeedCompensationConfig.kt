@@ -1,57 +1,60 @@
 package com.shilapi.xcertplay.media.dsp
 
+import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.pow
+
 /**
- * Transient, GPS driven boost layered on top of the user's saved DSP profile.
+ * Transient, GPS driven output attenuation layered on top of the user's saved DSP profile.
  *
  * This is runtime state only: it is never written to a profile, preset, or workspace, so
  * changing speed cannot pollute the user's EQ edits, undo/redo history, or A/B compare.
- * [reservedBoostDb] is the worst-case boost of the whole configured curve and is what the
- * auto-headroom calculation reserves, which keeps the applied preamp independent of the
- * current speed.
+ * The stage only ever attenuates (gain <= 1.0) and is applied after the existing limiter, so
+ * it cannot create new peaks, clipping, or limiter work. The native side receives one
+ * precomputed linear gain; no frequency shaping is involved.
  */
 data class DspSpeedCompensationConfig(
-    val enabled: Boolean = false,
-    val volumeGainDb: Double = 0.0,
-    val lowGainDb: Double = 0.0,
-    val midGainDb: Double = 0.0,
-    val highGainDb: Double = 0.0,
-    val reservedBoostDb: Double = 0.0,
-    /** Post-limiter attenuation, exclusive of legacy positive gain. */
-    val outputAttenuationDb: Double = 0.0,
+    val linearGain: Double = 1.0,
+    val sequence: Long = 0L,
 ) {
     init {
-        require(volumeGainDb.isFinite() && volumeGainDb in 0.0..MAX_VOLUME_GAIN_DB)
-        require(lowGainDb.isFinite() && lowGainDb in 0.0..MAX_LOW_GAIN_DB)
-        require(midGainDb.isFinite() && midGainDb in 0.0..MAX_MID_GAIN_DB)
-        require(highGainDb.isFinite() && highGainDb in 0.0..MAX_HIGH_GAIN_DB)
-        require(outputAttenuationDb.isFinite() && outputAttenuationDb in 0.0..MAX_VOLUME_GAIN_DB)
-        require(outputAttenuationDb == 0.0 || (enabled && volumeGainDb == 0.0 && lowGainDb == 0.0 &&
-            midGainDb == 0.0 && highGainDb == 0.0 && reservedBoostDb == 0.0))
-        require(reservedBoostDb.isFinite() && reservedBoostDb in 0.0..MAX_RESERVED_BOOST_DB)
+        require(linearGain.isFinite() && linearGain in MIN_LINEAR_GAIN..1.0)
+        require(sequence >= 0L)
     }
 
-    val isNeutral: Boolean
-        get() = outputAttenuationDb == 0.0 && volumeGainDb == 0.0 && lowGainDb == 0.0 && midGainDb == 0.0 && highGainDb == 0.0
+    val isNeutral: Boolean get() = linearGain >= 1.0
 
-    val active: Boolean get() = enabled || !isNeutral
+    val active: Boolean get() = !isNeutral
 
-    /** Native payload: [enabled, volume, low, mid, high]. */
-    fun nativeValues(): DoubleArray = doubleArrayOf(
-        if (enabled) 1.0 else 0.0,
-        if (outputAttenuationDb > 0.0) -outputAttenuationDb else volumeGainDb,
-        lowGainDb,
-        midGainDb,
-        highGainDb,
-    )
+    val attenuationDb: Double get() = if (isNeutral) 0.0 else -20.0 * log10(linearGain)
 
     companion object {
-        const val MAX_VOLUME_GAIN_DB = 6.0
-        const val MAX_LOW_GAIN_DB = 6.0
-        const val MAX_MID_GAIN_DB = 3.0
-        const val MAX_HIGH_GAIN_DB = 4.0
-        const val MAX_RESERVED_BOOST_DB = 20.0
-        const val NATIVE_VALUE_COUNT = 5
+        const val MAX_ATTENUATION_DB = 6.0
+        const val MIN_LINEAR_GAIN = 0.5
 
         val NEUTRAL = DspSpeedCompensationConfig()
+
+        fun fromAttenuationDb(attenuationDb: Double, sequence: Long = 0L): DspSpeedCompensationConfig {
+            val clamped = attenuationDb.takeIf { it.isFinite() }?.coerceIn(0.0, MAX_ATTENUATION_DB) ?: 0.0
+            val gain = if (clamped <= 0.0) 1.0 else 10.0.pow(-clamped / 20.0)
+            return DspSpeedCompensationConfig(gain.coerceIn(MIN_LINEAR_GAIN, 1.0), sequence)
+        }
     }
+}
+
+/**
+ * What the audio thread reports back for the speed stage. [sequence] identifies the target that
+ * was actually handed to the native stage, so the UI can distinguish a requested gain from the
+ * gain that is currently applied.
+ */
+data class DspSpeedCompensationApplied(
+    val sequence: Long,
+    val currentLinearGain: Double,
+    val targetLinearGain: Double,
+) {
+    val currentAttenuationDb: Double get() = if (currentLinearGain >= 1.0) 0.0 else -20.0 * log10(currentLinearGain)
+
+    val targetAttenuationDb: Double get() = if (targetLinearGain >= 1.0) 0.0 else -20.0 * log10(targetLinearGain)
+
+    val converged: Boolean get() = abs(currentLinearGain - targetLinearGain) <= 1.0e-4
 }

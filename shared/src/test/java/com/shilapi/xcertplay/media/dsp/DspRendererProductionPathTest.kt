@@ -2996,67 +2996,8 @@ class DspRendererProductionPathTest {
     private fun readLastSample(bytes: ByteArray): Int = readSample(bytes, bytes.size - Short.SIZE_BYTES)
 
     @Test
-    fun speedReserveChangeRebuildsThePipelineBeforeAnyBoostIsApplied() {
+    fun speedVolumeUsesAScalarChannelWithoutRebuildingThePipeline() {
         val initial = DspRuntimeConfig(enabled = true)
-        val provider = MutableConfigProvider(initial)
-        val preparedPipelines = AtomicInteger()
-        val processorRef = AtomicReference<HotProcessor?>()
-        val renderer = renderer(
-            format = audioFormat(AudioCodecKind.LPCM, channels = 2),
-            initialConfig = initial,
-            provider = provider,
-            pipelinePreparer = { audioFormat, _ ->
-                preparedPipelines.incrementAndGet()
-                HotProcessor(audioFormat).also(processorRef::set).let {
-                    DspPcmPipeline(audioFormat, it, forceInitialLatencySilence = false)
-                }
-            },
-        )
-        try {
-            renderer.prepareLpcmPipelineForTesting()
-            renderer.beginTrackGenerationForTesting()
-            renderer.processDecodedPcmForTesting(
-                source = pcm16(frames = 64, channels = 2, sample = 300),
-                offset = 0,
-                length = 256,
-                decoderEncoding = AndroidAudioFormat.ENCODING_PCM_16BIT,
-                sourceSample = 100L,
-            )
-            val unattenuatedPreampDb = initial.prepare(DspAudioFormat(48_000, 2)).appliedPreampDb
-
-            val reserved = initial.withSpeedCompensation(
-                DspSpeedCompensationConfig(
-                    enabled = true,
-                    volumeGainDb = 2.0,
-                    lowGainDb = 1.0,
-                    reservedBoostDb = 6.8,
-                ),
-            )
-            provider.update(reserved)
-            awaitApplyStatus(provider, DspRendererApplyPhase.PREPARED, generation = 1L)
-            awaitActivePipelineSwap(renderer, provider, generation = 1L)
-
-            // Claiming headroom must not go through the HOT path: the new preamp has to be part of
-            // the pipeline that carries the boost.
-            assertEquals(0, processorRef.get()?.hotUpdateEnqueueAttempts)
-            assertEquals(2, preparedPipelines.get())
-            val attenuatedPreampDb = reserved.prepare(DspAudioFormat(48_000, 2)).appliedPreampDb
-            assertTrue(
-                "reserving headroom should attenuate the preamp (was $unattenuatedPreampDb, now $attenuatedPreampDb)",
-                unattenuatedPreampDb - attenuatedPreampDb >= 6.0,
-            )
-            assertEquals(1L, renderer.dspGenerationForTesting)
-            assertFalse(renderer.hasPendingHotApplyForTesting)
-        } finally {
-            renderer.releaseForTesting()
-        }
-    }
-
-    @Test
-    fun speedGainChangesWithAStableReserveStayHot() {
-        val initial = DspRuntimeConfig(enabled = true).withSpeedCompensation(
-            DspSpeedCompensationConfig(enabled = true, volumeGainDb = 1.0, reservedBoostDb = 6.8),
-        )
         val provider = MutableConfigProvider(initial)
         val preparedPipelines = AtomicInteger()
         val processorRef = AtomicReference<HotProcessor?>()
@@ -3082,158 +3023,32 @@ class DspRendererProductionPathTest {
                 sourceSample = 100L,
             )
             val activePipeline = renderer.dspPipeline
+            val generation = renderer.dspGenerationForTesting
+            val processor = requireNotNull(processorRef.get())
+            assertEquals(1, preparedPipelines.get())
+            assertEquals(0L, processor.speedSequence)
 
-            provider.update(
-                initial.withSpeedCompensation(initial.speedCompensation.copy(volumeGainDb = 2.5)),
-            )
-            awaitApplyStatus(provider, DspRendererApplyPhase.PREPARED, generation = 1L)
+            val target = DspSpeedCompensationConfig.fromAttenuationDb(4.0, sequence = 9L)
+            provider.updateSpeedCompensation(target)
             renderer.processDecodedPcmForTesting(
-                source = pcm16(frames = 64, channels = 2, sample = 350),
+                source = pcm16(frames = 64, channels = 2, sample = 300),
                 offset = 0,
                 length = 256,
                 decoderEncoding = AndroidAudioFormat.ENCODING_PCM_16BIT,
                 sourceSample = 164L,
             )
-            awaitApplyStatus(provider, DspRendererApplyPhase.ACTIVE, generation = 1L)
 
-            assertEquals(1, processorRef.get()?.hotUpdateEnqueueAttempts)
-            assertEquals("a stable reserve must not rebuild the pipeline", 1, preparedPipelines.get())
-            assertTrue(activePipeline === renderer.dspPipeline)
-            assertEquals(1L, renderer.dspGenerationForTesting)
+            assertEquals("speed must not prepare a new graph", 1, preparedPipelines.get())
+            assertTrue("speed must not swap the active pipeline", activePipeline === renderer.dspPipeline)
+            assertEquals("speed must not advance the DSP generation", generation, renderer.dspGenerationForTesting)
+            assertFalse(renderer.hasPendingHotApplyForTesting)
+            assertEquals("speed must not enter the HOT queue", 0, processor.hotUpdateEnqueueAttempts)
+            assertEquals(9L, processor.speedSequence)
+            assertEquals(0.6309573444801932, processor.speedCurrentGain, 1e-9)
+            assertEquals(0.6309573444801932, processor.speedTargetGain, 1e-9)
         } finally {
             renderer.releaseForTesting()
         }
-    }
-
-    @Test
-    fun releasingTheReserveRebuildsThePipelineSoThePreampReturns() {
-        val reserved = DspRuntimeConfig(enabled = true).withSpeedCompensation(
-            DspSpeedCompensationConfig(enabled = true, reservedBoostDb = 6.8),
-        )
-        val provider = MutableConfigProvider(reserved)
-        val preparedPipelines = AtomicInteger()
-        val processorRef = AtomicReference<HotProcessor?>()
-        val renderer = renderer(
-            format = audioFormat(AudioCodecKind.LPCM, channels = 1, sampleRate = 44_100),
-            initialConfig = reserved,
-            provider = provider,
-            pipelinePreparer = { audioFormat, _ ->
-                preparedPipelines.incrementAndGet()
-                HotProcessor(audioFormat).also(processorRef::set).let {
-                    DspPcmPipeline(audioFormat, it, forceInitialLatencySilence = false)
-                }
-            },
-        )
-        try {
-            renderer.prepareLpcmPipelineForTesting()
-            renderer.beginTrackGenerationForTesting()
-            renderer.processDecodedPcmForTesting(
-                source = pcm16(frames = 64, channels = 1, sample = 300),
-                offset = 0,
-                length = 128,
-                decoderEncoding = AndroidAudioFormat.ENCODING_PCM_16BIT,
-                sourceSample = 100L,
-            )
-
-            provider.update(reserved.withSpeedCompensation(DspSpeedCompensationConfig.NEUTRAL))
-            awaitApplyStatus(provider, DspRendererApplyPhase.PREPARED, generation = 1L)
-            awaitActivePipelineSwap(renderer, provider, generation = 1L)
-
-            assertEquals(0, processorRef.get()?.hotUpdateEnqueueAttempts)
-            assertEquals(2, preparedPipelines.get())
-            val format = DspAudioFormat(44_100, 1)
-            val releasedPreampDb = reserved.withSpeedCompensation(DspSpeedCompensationConfig.NEUTRAL)
-                .prepare(format).appliedPreampDb
-            val baselinePreampDb = DspRuntimeConfig(enabled = true).prepare(format).appliedPreampDb
-            assertEquals(
-                "releasing the reserve should refund the preamp",
-                baselinePreampDb,
-                releasedPreampDb,
-                1.0e-9,
-            )
-            assertTrue(reserved.prepare(format).appliedPreampDb < baselinePreampDb - 6.0)
-        } finally {
-            renderer.releaseForTesting()
-        }
-    }
-
-    @Test
-    fun speedReserveChangeAppliesThePreampAttenuationWithinTheCrossfade() {
-        val initial = DspRuntimeConfig(enabled = true)
-        val provider = MutableConfigProvider(initial)
-        val graphFormat = DspAudioFormat(48_000, 1)
-        val written = CopyOnWriteArrayList<ByteArray>()
-        val renderer = renderer(
-            format = audioFormat(AudioCodecKind.LPCM, channels = 1),
-            initialConfig = initial,
-            provider = provider,
-            writeAdapter = { bytes, offset, length, _ ->
-                written.add(bytes.copyOfRange(offset, offset + length))
-                length
-            },
-            pipelinePreparer = { audioFormat, config ->
-                // Model the native graph: the pipeline applies the prepared preamp of its own
-                // config, which is what makes the reserve audible.
-                pipeline(audioFormat, latencyFrames = 0, gain = preampLinear(config, graphFormat))
-            },
-        )
-        try {
-            renderer.prepareLpcmPipelineForTesting()
-            renderer.beginTrackGenerationForTesting()
-            renderer.handleRtpForTesting(lpcmRtp(IntArray(2_400) { 700 }), sample = 1_000)
-            val baselineLevel = readLastSample(written.last())
-            assertTrue("the baseline graph must pass audio", baselineLevel > 100)
-
-            val reserved = initial.withSpeedCompensation(
-                DspSpeedCompensationConfig(enabled = true, volumeGainDb = 0.0, reservedBoostDb = 6.8),
-            )
-            provider.update(reserved)
-            awaitApplyStatus(provider, DspRendererApplyPhase.PREPARED, generation = 1L)
-            awaitActivePipelineSwap(renderer, provider, generation = 1L)
-
-            // Measure a block written after the swap completed, not a partially faded one.
-            written.clear()
-            renderer.handleRtpForTesting(lpcmRtp(IntArray(2_400) { 700 }), sample = 20_000)
-            val attenuatedLevel = readLastSample(written.last())
-            val measuredDb = 20.0 * kotlin.math.log10(attenuatedLevel.toDouble() / baselineLevel)
-            val expectedDb = reserved.prepare(graphFormat).appliedPreampDb - initial.prepare(graphFormat).appliedPreampDb
-            assertTrue(
-                "the reserve must attenuate the audible PCM level (measured $measuredDb dB, expected $expectedDb dB)",
-                measuredDb < -6.0,
-            )
-            assertEquals(
-                "the audible attenuation should match the prepared preamp",
-                expectedDb,
-                measuredDb,
-                1.0,
-            )
-            // The attenuation is a one-shot step: later blocks must stay at the attenuated level.
-            written.clear()
-            renderer.handleRtpForTesting(lpcmRtp(IntArray(2_400) { 700 }), sample = 40_000)
-            assertEquals(attenuatedLevel.toDouble(), readLastSample(written.last()).toDouble(), 2.0)
-        } finally {
-            renderer.releaseForTesting()
-        }
-    }
-
-    private fun preampLinear(config: DspRuntimeConfig, format: DspAudioFormat): Float =
-        10.0.pow(config.prepare(format).appliedPreampDb / 20.0).toFloat()
-
-    /** A pipeline swap reports ACTIVE only after the crossfade has been written out. */
-    private fun awaitActivePipelineSwap(
-        renderer: AudioRenderer,
-        provider: MutableConfigProvider,
-        generation: Long,
-    ) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-        var sample = 1_000L
-        while (System.nanoTime() < deadline) {
-            val status = provider.rendererApplyStatus()
-            if (status?.generation == generation && status.phase == DspRendererApplyPhase.ACTIVE) return
-            renderer.handleRtpForTesting(lpcmRtp(IntArray(64) { 300 }), sample = sample.toInt())
-            sample += 64
-        }
-        awaitApplyStatus(provider, DspRendererApplyPhase.ACTIVE, generation)
     }
 
     private fun awaitApplyStatus(
@@ -3307,6 +3122,9 @@ class DspRendererProductionPathTest {
         val failProcessing = AtomicBoolean()
         var rejectNextHotUpdate = false
         var hotUpdateEnqueueAttempts = 0
+        @Volatile var speedSequence = 0L
+        @Volatile var speedCurrentGain = 1.0
+        @Volatile var speedTargetGain = 1.0
         var localPeqWarmEnqueueAttempts = 0
         var rejectLocalPeqWarmTransitionCount = 0
         var suppressLocalPeqWarmAcknowledgement = false
@@ -3344,6 +3162,18 @@ class DspRendererProductionPathTest {
         }
 
         override fun reset() = Unit
+
+        override fun setSpeedVolume(config: DspSpeedCompensationConfig, immediate: Boolean) {
+            speedSequence = config.sequence
+            speedCurrentGain = config.linearGain
+            speedTargetGain = config.linearGain
+        }
+
+        override fun speedVolumeSequence(): Long = speedSequence
+
+        override fun speedVolumeCurrentGain(): Double = speedCurrentGain
+
+        override fun speedVolumeTargetGain(): Double = speedTargetGain
 
         override fun enqueueHotUpdate(update: DspPreparedHotUpdate): Boolean {
             hotUpdateEnqueueAttempts++
@@ -3449,6 +3279,8 @@ class DspRendererProductionPathTest {
         private val applyStatus = AtomicReference<DspRendererApplyStatus?>(null)
         private val applyStatusOwner = AtomicReference<Long?>(null)
         private val listeners = CopyOnWriteArrayList<(DspConfigSnapshot) -> Unit>()
+        private val speedListeners = CopyOnWriteArrayList<(DspSpeedCompensationConfig) -> Unit>()
+        private val speed = AtomicReference(DspSpeedCompensationConfig.NEUTRAL)
         private val hotUpdatesEnabled = AtomicBoolean(true)
         private val localWarmUpdatesEnabled = AtomicBoolean(localWarmEnabled)
 
@@ -3479,6 +3311,21 @@ class DspRendererProductionPathTest {
             listeners.add(listener)
             listener(current.get())
             return Closeable { listeners.remove(listener) }
+        }
+
+        override fun addSpeedCompensationListener(
+            listener: (DspSpeedCompensationConfig) -> Unit,
+        ): Closeable {
+            speedListeners.add(listener)
+            listener(speed.get())
+            return Closeable { speedListeners.remove(listener) }
+        }
+
+        override fun speedCompensation(): DspSpeedCompensationConfig = speed.get()
+
+        fun updateSpeedCompensation(config: DspSpeedCompensationConfig) {
+            speed.set(config)
+            speedListeners.forEach { it(config) }
         }
 
         fun update(config: DspRuntimeConfig) {

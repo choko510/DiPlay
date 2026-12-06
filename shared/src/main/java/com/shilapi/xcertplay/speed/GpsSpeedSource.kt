@@ -43,6 +43,25 @@ class GpsSpeedSource(
         override fun onLocationChanged(location: Location) {
             val provider = subscribedProvider ?: return
             if (location.provider != provider) return
+            if (!hasLocationPermission()) {
+                // The system normally stops updates when permission is revoked, but a fix that is
+                // already in flight must not keep applying the old speed.
+                lastAcceptedNanos = Long.MIN_VALUE
+                status = SpeedSourceStatus(
+                    SpeedGpsState.PERMISSION_DENIED,
+                    provider = provider,
+                    rejectReason = "permission_denied",
+                )
+                listener?.onSpeedFix(
+                    SpeedFix(
+                        speedKmh = null,
+                        elapsedRealtimeNanos = nowNanos(),
+                        source = sourceFor(provider),
+                        rejectReason = "permission_denied",
+                    ),
+                )
+                return
+            }
             val fix = evaluate(location, provider, nowNanos())
             if (fix.valid) lastAcceptedNanos = fix.elapsedRealtimeNanos
             status = SpeedSourceStatus(
@@ -61,6 +80,7 @@ class GpsSpeedSource(
 
         override fun onProviderDisabled(provider: String) {
             if (provider != subscribedProvider) return
+            lastAcceptedNanos = Long.MIN_VALUE
             status = status.copy(state = SpeedGpsState.PROVIDER_DISABLED, rejectReason = "provider_disabled")
             // Let the controller decay to neutral immediately instead of freezing the last speed.
             listener?.onSpeedFix(

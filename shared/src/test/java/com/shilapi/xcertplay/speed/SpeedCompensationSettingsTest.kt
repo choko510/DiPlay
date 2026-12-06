@@ -7,12 +7,13 @@ import org.junit.Test
 
 class SpeedCompensationSettingsTest {
     @Test
-    fun defaultsKeepTheFeatureOff() {
+    fun defaultsKeepTheFeatureOffAndNeutral() {
         val settings = SpeedCompensationSettings()
 
         assertFalse(settings.masterEnabled)
         assertFalse(settings.active)
-        assertEquals(0.0, settings.reservedBoostDb, 1.0e-9)
+        assertEquals(0.0, settings.maxCompensationDb, 1.0e-9)
+        assertTrue(settings.curve.isNeutral)
     }
 
     @Test
@@ -22,7 +23,7 @@ class SpeedCompensationSettingsTest {
         assertTrue(enabled.masterEnabled)
         assertEquals(SpeedCompensationPreset.STANDARD, enabled.preset)
         assertTrue(enabled.active)
-        assertTrue(enabled.reservedBoostDb > 0.0)
+        assertEquals(4.0, enabled.maxCompensationDb, 1.0e-9)
     }
 
     @Test
@@ -30,6 +31,7 @@ class SpeedCompensationSettingsTest {
         val settings = SpeedCompensationSettings(preset = SpeedCompensationPreset.STRONG)
 
         assertEquals(SpeedCompensationPreset.STRONG, settings.withMasterEnabled(true).preset)
+        assertEquals(5.6, settings.withMasterEnabled(true).maxCompensationDb, 1.0e-9)
     }
 
     @Test
@@ -43,21 +45,31 @@ class SpeedCompensationSettingsTest {
     }
 
     @Test
-    fun theOffPresetCarriesANeutralCurve() {
-        val settings = SpeedCompensationSettings(preset = SpeedCompensationPreset.OFF).copy(masterEnabled = true)
+    fun theOffPresetCarriesANeutralCurveAndDisablesTheFeature() {
+        val settings = SpeedCompensationSettings(masterEnabled = true)
+            .withPreset(SpeedCompensationPreset.OFF)
 
+        assertFalse(settings.masterEnabled)
         assertFalse(settings.active)
-        assertEquals(0.0, settings.reservedBoostDb, 1.0e-9)
+        assertEquals(0.0, settings.maxCompensationDb, 1.0e-9)
     }
 
     @Test
-    fun disablingBothLayersLeavesNothingToReserve() {
-        val settings = SpeedCompensationSettings().withMasterEnabled(true).copy(
-            volumeEnabled = false,
-            eqEnabled = false,
-        )
+    fun customCurveDoesNotEnableTheFeatureByItself() {
+        val settings = SpeedCompensationSettings().withCustomCurve(SpeedCompensationCurve.STANDARD)
 
+        assertEquals(SpeedCompensationPreset.CUSTOM, settings.preset)
         assertFalse(settings.active)
-        assertEquals(0.0, settings.reservedBoostDb, 1.0e-9)
+        assertEquals(0.0, settings.maxCompensationDb, 1.0e-9)
+
+        val enabled = settings.withMasterEnabled(true)
+        assertTrue(enabled.active)
+        assertEquals(4.0, enabled.maxCompensationDb, 1.0e-9)
+    }
+
+    @Test
+    fun resetReturnsToTheDisabledDefault() {
+        val settings = SpeedCompensationSettings.ofPreset(SpeedCompensationPreset.STRONG).resetToDefaults()
+        assertEquals(SpeedCompensationSettings(), settings)
     }
 }

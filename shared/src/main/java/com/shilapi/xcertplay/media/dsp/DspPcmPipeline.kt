@@ -232,6 +232,15 @@ internal class DspPcmPipeline(
         startupLatencyRemainingFrames = if (forceInitialLatencySilence) processor.latencyFrames.coerceAtLeast(0) else 0
     }
 
+    internal fun setSpeedVolume(config: DspSpeedCompensationConfig, immediate: Boolean = false) =
+        processor.setSpeedVolume(config, immediate)
+
+    internal fun speedVolumeSequence(): Long = processor.speedVolumeSequence()
+
+    internal fun speedVolumeCurrentGain(): Double = processor.speedVolumeCurrentGain()
+
+    internal fun speedVolumeTargetGain(): Double = processor.speedVolumeTargetGain()
+
     internal fun enqueueHotUpdate(update: DspPreparedHotUpdate): Boolean = processor.enqueueHotUpdate(update)
 
     internal fun enqueuePreampHotUpdate(update: DspPreparedPreampHotUpdate): Boolean =

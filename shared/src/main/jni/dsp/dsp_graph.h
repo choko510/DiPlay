@@ -31,7 +31,6 @@
 #define DSP_ENGINE_HOT_FIELD_STUDIO 1u
 #define DSP_ENGINE_HOT_FIELD_DYNAMICS 2u
 #define DSP_ENGINE_HOT_FIELD_DYNAMIC_EQ 4u
-#define DSP_ENGINE_HOT_FIELD_SPEED_COMP 8u
 
 typedef struct {
     _Atomic unsigned long long sequence;
@@ -126,7 +125,8 @@ int dsp_graph_apply_hot(
     const dsp_dynamic_eq_hot_update *dynamic_eq_update);
 int dsp_graph_hot_transition_pending(const dsp_graph *graph);
 int dsp_graph_set_speed_comp_config(dsp_graph *graph, const dsp_speed_comp_config *config);
-int dsp_graph_apply_speed_comp_hot(dsp_graph *graph, const dsp_speed_comp_config *config);
+int dsp_graph_ramp_speed_comp_gain(dsp_graph *graph, double linear_gain);
+void dsp_graph_get_speed_comp_gains(const dsp_graph *graph, double *current, double *target);
 int dsp_graph_apply_preamp_hot(dsp_graph *graph, double gain_db, double gain_linear);
 int dsp_graph_prepare_local_peq(
     const dsp_graph *graph,

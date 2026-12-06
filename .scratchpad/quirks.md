@@ -9,6 +9,6 @@
 - **AtomicFile:** Windows Robolectricのrenameが既存ファイルを置換しないケースあり。ホストテストのwriter注入とAndroid実機instrumentationの永続化検証を区別する。
 - **MFi:** `DIPLAY_AUTH_ASSETS_DIR` は `offline-mfi` 自体ではなくその親を指す。秘密の認証資産をGitに含めない。
 - **署名:** release鍵がない場合 `validateSigningRelease` はfail closed。debug署名による入替を製品署名・rollback成功と扱わない。
-- **Actions:** docs-only・Draft・FROM-CACHE・cancel/retryを確認し、runの `head_sha` と実行済みtaskだけをPASSの根拠にする。
+- **Actions:** docs-only・Draft・FROM-CACHE・cancel/retryを確認し、runの `head_sha` と実行済みtaskだけをPASSの根拠にする。このリポジトリはActions自体が無効で、`workflow_dispatch` もHTTP 422になるためCI結果を捏造しない。
 - **動的receiver（API<33）：** `ContextCompat.registerReceiver(..., RECEIVER_NOT_EXPORTED)` はAPI 28–32で `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` を要求し、未宣言だとRobolectric/実機で `SecurityException`。本プロジェクトは `Build.VERSION.SDK_INT >= 33` のときだけflag付き `registerReceiver`、それ未満はflagなしの直接呼び出しにする（`DiPlaySessionService` の画面ON/OFF受信）。
 - **BALとRobolectric：** Robolectricは `startActivity` を記録するが、Android 10の背景Activity起動制限（FGSは前面扱いにならない）を再現しない。RobolectricでActivityが生成されたことを実機の前面表示成功の証拠にしない。

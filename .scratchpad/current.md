@@ -8,6 +8,6 @@
 - BOOTは既存の通知フォールバックを維持。自動表示が最終的に失敗し、既存セッションがある場合（BOOT/SCREEN_ON/AUTO_CONNECT/SESSION）は `diplay_auto_display` 通知から `SHOW_CARPLAY` を直接開く。セッションがない接続失敗では既存の起動通知/画面に委ね、壊れたホストを開かない。`SYSTEM_ALERT_WINDOW`/`moveTaskToFront`/非公開API/アクセシビリティは不使用。
 - ACC復帰は `DiPlaySessionService` 存続中の動的 `ACTION_SCREEN_ON/OFF` 受信で処理。`SCREEN_ON` はmanifest登録不可。セッションが生きている場合の再表示のみで、切れている場合の再接続はlauncher再起動/USB attachに委ねる。プロセスがACC OFFで死亡した場合はACC ONを検知できず、BOOT_COMPLETED/USB attachのみ。TS10/K706の実機挙動は未検証。
 - 設定#3 OFFでも既存の接続確立は `CarPlayHostActivity` の初回起動を必要とするため、自動接続時の初回ホスト起動は前面に出る。OFFで抑制するのは既存セッションの再表示・自動再前面化・再試行。ヘッドレス接続は未実装（今回の範囲外）。
-- ローカル確認：common unit **497/497 PASS**、shared unit **756/756 PASS**、mobile/automotive lint（0 errors、各4件の既存warningのみ）、mobile/automotive `assembleDebug` PASS。Benchmarkモジュールなし。CIはpush後に `Android checks`（`pull_request synchronize`）で確認する。
+- ローカル確認：common unit **497/497 PASS**、shared unit **756/756 PASS**、mobile/automotive lint（0 errors、各4件の既存warningのみ）、mobile/automotive `assembleDebug` PASS。Benchmarkモジュールなし。CIはリポジトリでGitHub Actionsが無効（`workflow_dispatch` もHTTP 422）のため未実行。
 - **未検証：** TS10/K706（Android 10）実機で車両起動後の自動前面表示、OEMランチャーによる奪取、BAL拒否時の通知、設定#3の移行/OFF、明示的切断/設定画面/アプリ切替後の非表示、ACC OFF→ON（プロセス生存/キル）、Android 13+通知権限。RobolectricのActivity生成を実機の前面表示成功と扱わない。
 - 実機確認・残課題は [backlog.md](backlog.md)、設計契約は [decisions.md](decisions.md)。

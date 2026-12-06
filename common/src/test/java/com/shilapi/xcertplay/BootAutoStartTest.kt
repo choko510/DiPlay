@@ -58,7 +58,7 @@ class BootAutoStartTest {
             showNotification = { true },
         )
 
-        assertEquals(BootAutoStart.Result.LAUNCHED, result)
+        assertEquals(BootAutoStart.Result.DISPATCHED, result)
         val intent = requireNotNull(started)
         assertEquals(DiPlayActivity::class.java.name, intent.component?.className)
         assertTrue(intent.getBooleanExtra(BootAutoStart.EXTRA_AUTO_START_ON_BOOT, false))

@@ -42,6 +42,7 @@ class DiPlayActivityAutoConnectTest {
         bootstrapReady = ready.getBoolean(DiPlayBootstrap)
         ready.setBoolean(DiPlayBootstrap, true)
         AutoConnectCoordinator.shared.resetForTests()
+        AutoDisplayDispatcher.resetForTests()
         CarPlayBackgroundSession.clear()
         CarPlayBackgroundSession.active = false
         clearPreferences()
@@ -53,6 +54,7 @@ class DiPlayActivityAutoConnectTest {
         CarPlayBackgroundSession.clear()
         CarPlayBackgroundSession.active = false
         AutoConnectCoordinator.shared.resetForTests()
+        AutoDisplayDispatcher.resetForTests()
         clearPreferences()
         DiPlayBootstrap::class.java.getDeclaredField("ready").apply {
             isAccessible = true
@@ -136,7 +138,7 @@ class DiPlayActivityAutoConnectTest {
     }
 
     @Test
-    fun ac08_existingSessionIsNotReplacedByAutoConnect() {
+    fun ac08_existingSessionIsShownWithoutBeingReplaced() {
         DiPlayPreferences.saveAutoConnect(app, true)
         AirPlayPersistence.saveWirelessEnabled(app, false)
         val stopAction = setFakeSession()
@@ -144,9 +146,27 @@ class DiPlayActivityAutoConnectTest {
         val controller = Robolectric.buildActivity(DiPlayActivity::class.java).setup()
         shadowOf(Looper.getMainLooper()).idle()
 
-        assertNull(shadowOf(app).nextStartedActivity)
+        val started = shadowOf(app).nextStartedActivity
+        assertNotNull("existing CarPlay session was not brought to the front", started)
+        assertEquals(CarPlayHostActivity::class.java.name, started.component?.className)
+        assertEquals(CarPlayHostActions.SHOW_CARPLAY, CarPlayHostActions.consumeInternalAction(started))
         assertTrue(CarPlayBackgroundSession.hasSession())
         assertSame(stopAction, sessionStopAction())
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun ad25_displaySettingOffKeepsAnExistingSessionInTheBackground() {
+        DiPlayPreferences.saveAutoConnect(app, true)
+        DiPlayPreferences.saveAutoShowCarPlay(app, false)
+        AirPlayPersistence.saveWirelessEnabled(app, false)
+        setFakeSession()
+
+        val controller = Robolectric.buildActivity(DiPlayActivity::class.java).setup()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertNull("the display setting was ignored", shadowOf(app).nextStartedActivity)
+        assertTrue(CarPlayBackgroundSession.hasSession())
         controller.pause().stop().destroy()
     }
 

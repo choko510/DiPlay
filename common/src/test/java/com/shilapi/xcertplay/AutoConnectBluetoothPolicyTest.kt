@@ -33,12 +33,22 @@ class AutoConnectBluetoothPolicyTest {
         )
         for (source in sources) {
             for (token in forbidden) {
+                if (source.name == "DiPlaySessionService.kt" && token == "registerReceiver") continue
                 assertFalse(
                     "${source.name} must not add Bluetooth monitoring/pairing: $token",
                     source.readText().contains(token),
                 )
             }
         }
+    }
+
+    @Test
+    fun sessionServiceReceiverListensOnlyToScreenState() {
+        val source = mainSource("DiPlaySessionService.kt").readText()
+
+        assertTrue(source.contains("Intent.ACTION_SCREEN_ON"))
+        assertTrue(source.contains("Intent.ACTION_SCREEN_OFF"))
+        assertFalse(source.contains("Bluetooth"))
     }
 
     @Test

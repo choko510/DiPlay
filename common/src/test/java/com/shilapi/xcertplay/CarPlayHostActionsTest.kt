@@ -65,6 +65,37 @@ class CarPlayHostActionsTest {
     }
 
     @Test
+    fun internalShowCarriesTheDisplayGenerationWithoutChangingTheLayout() {
+        val application = RuntimeEnvironment.getApplication()
+        val intent = CarPlayHostActions.createInternalIntent(
+            application,
+            CarPlayHostActions.SHOW_CARPLAY,
+            displayGeneration = 9L,
+        )
+
+        val request = CarPlayHostActions.consumeInternalRequest(intent)
+        assertEquals(CarPlayHostActions.SHOW_CARPLAY, request?.action)
+        assertEquals(9L, request?.displayGeneration)
+        assertNull(request?.autoConnectGeneration)
+
+        val split = HostLayoutState().enterDspSplit()
+        assertEquals(
+            HostLayoutMode.CARPLAY_DSP_SPLIT,
+            CarPlayHostActions.applyLayoutCommand(split, CarPlayHostActions.SHOW_CARPLAY).mode,
+        )
+        assertFalse(CarPlayHostActions.requiresDspExitReview(CarPlayHostActions.SHOW_CARPLAY))
+        assertFalse(CarPlayHostActions.shouldClearRestartSuppression(CarPlayHostActions.SHOW_CARPLAY))
+    }
+
+    @Test
+    fun notificationShowActionOpensTheHostWithoutAProcessToken() {
+        val application = RuntimeEnvironment.getApplication()
+        val intent = CarPlayHostActions.createNotificationShowIntent(application)
+
+        assertEquals(CarPlayHostActions.SHOW_CARPLAY, CarPlayHostActions.consumeInternalAction(intent))
+    }
+
+    @Test
     fun theSameNotificationPendingIntentCanOpenCarPlayTwice() {
         val application = RuntimeEnvironment.getApplication()
         val pendingIntent = PendingIntent.getActivity(

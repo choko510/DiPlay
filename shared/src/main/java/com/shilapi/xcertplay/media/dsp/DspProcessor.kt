@@ -66,6 +66,15 @@ internal interface DspProcessor : Closeable {
 
     fun reset()
 
+    /** Speed attenuation is a separate scalar channel; it never changes the DSP graph. */
+    fun setSpeedVolume(config: DspSpeedCompensationConfig, immediate: Boolean = false) {}
+
+    fun speedVolumeSequence(): Long = 0L
+
+    fun speedVolumeCurrentGain(): Double = 1.0
+
+    fun speedVolumeTargetGain(): Double = 1.0
+
     fun enqueueHotUpdate(update: DspPreparedHotUpdate): Boolean = false
 
     fun enqueuePreampHotUpdate(update: DspPreparedPreampHotUpdate): Boolean = false

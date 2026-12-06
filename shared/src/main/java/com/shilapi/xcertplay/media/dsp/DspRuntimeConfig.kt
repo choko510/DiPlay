@@ -24,6 +24,7 @@ class DspRuntimeConfig(
     val macroTone: DspMacroToneConfig = DspMacroToneConfig(),
     val smartLoudness: DspSmartLoudnessRuntimeConfig = DspSmartLoudnessRuntimeConfig(),
     val dynamicBass: DspDynamicBassRuntimeConfig = DspDynamicBassRuntimeConfig(),
+    val speedCompensation: DspSpeedCompensationConfig = DspSpeedCompensationConfig(),
 ) {
     val peqBands: List<DspEqBand> = Collections.unmodifiableList(ArrayList(peqBands))
 
@@ -32,6 +33,30 @@ class DspRuntimeConfig(
 
     val preampDb: Double
         get() = gainDb
+
+    fun withSpeedCompensation(speedCompensation: DspSpeedCompensationConfig): DspRuntimeConfig = DspRuntimeConfig(
+        enabled = enabled,
+        gainDb = gainDb,
+        peqBands = peqBands,
+        autoHeadroomEnabled = autoHeadroomEnabled,
+        autoHeadroomMarginDb = autoHeadroomMarginDb,
+        bass = bass,
+        compressor = compressor,
+        safetyLimiter = safetyLimiter,
+        seatAlignment = seatAlignment,
+        stereoWidth = stereoWidth,
+        monoBass = monoBass,
+        convolver = convolver,
+        multiband = multiband,
+        dynamicEq = dynamicEq,
+        advancedMs = advancedMs,
+        cabinCorrection = cabinCorrection,
+        harmonic = harmonic,
+        macroTone = macroTone,
+        smartLoudness = smartLoudness,
+        dynamicBass = dynamicBass,
+        speedCompensation = speedCompensation,
+    )
 
     internal fun withConvolver(convolver: DspConvolverConfig): DspRuntimeConfig = DspRuntimeConfig(
         enabled = enabled,
@@ -54,6 +79,7 @@ class DspRuntimeConfig(
         macroTone = macroTone,
         smartLoudness = smartLoudness,
         dynamicBass = dynamicBass,
+        speedCompensation = speedCompensation,
     )
 
     internal fun canApplyStudioHotUpdateTo(other: DspRuntimeConfig): Boolean {

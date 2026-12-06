@@ -37,7 +37,27 @@ fun interface DspConfigProvider {
 
     fun addListener(listener: (DspConfigSnapshot) -> Unit): Closeable = Closeable { }
 
+    fun addSpeedCompensationListener(listener: (DspSpeedCompensationConfig) -> Unit): Closeable = Closeable { }
+
+    fun speedCompensation(): DspSpeedCompensationConfig = DspSpeedCompensationConfig.NEUTRAL
+
+    fun claimSpeedCompensationTelemetryOwner(ownerToken: Long) = Unit
+
+    fun reportSpeedCompensationApplied(ownerToken: Long, sequence: Long, currentLinearGain: Double, targetLinearGain: Double) = Unit
+
+    fun clearSpeedCompensationApplied(ownerToken: Long) = Unit
+
+    fun reportSpeedCompensationApplied(sequence: Long, currentLinearGain: Double, targetLinearGain: Double) = Unit
+
+    fun clearSpeedCompensationApplied() = Unit
+
+    fun speedCompensationApplied(): DspSpeedCompensationApplied? = null
+
     fun activePlaybackSampleRateHz(): Int? = null
+
+    fun registerAudioPathDiagnostics(source: () -> DspDiagnosticsSnapshot?) = Unit
+
+    fun audioPathDiagnostics(): DspDiagnosticsSnapshot? = null
 
     fun reportPlaybackSampleRate(owner: Any, sampleRateHz: Int?) = Unit
 

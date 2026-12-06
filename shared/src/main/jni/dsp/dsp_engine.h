@@ -15,6 +15,7 @@
 #include "dsp_macro.h"
 #include "dsp_smart_loudness.h"
 #include "dsp_dynamic_bass.h"
+#include "dsp_speed_comp.h"
 
 typedef struct dsp_engine dsp_engine;
 
@@ -33,6 +34,15 @@ typedef struct {
     double input_rms[2];
     double output_peak[2];
     double output_rms[2];
+    double pre_limiter_peak[2];
+    double post_limiter_peak[2];
+    double post_speed_peak[2];
+    double final_peak[2];
+    double limiter_reduction_db;
+    uint64_t clipping_pre_limiter;
+    uint64_t clipping_post_limiter;
+    uint64_t clipping_post_speed;
+    uint64_t clipping_final;
     uint64_t processed_frames;
     uint64_t processed_blocks;
     uint64_t non_finite_input_samples;
@@ -131,6 +141,8 @@ dsp_engine *dsp_engine_create_with_studio(
     const dsp_smart_loudness_config *smart_loudness_config,
     const dsp_dynamic_bass_config *dynamic_bass_config);
 int dsp_engine_enqueue_hot_update(dsp_engine *engine, const dsp_engine_hot_update *update);
+int dsp_engine_set_speed_volume(dsp_engine *engine, double linear_gain, int immediate);
+int dsp_engine_get_speed_volume_state(dsp_engine *engine, double *current, double *target);
 int dsp_engine_enqueue_preamp_update(dsp_engine *engine, const dsp_engine_preamp_update *update);
 int dsp_engine_prepare_local_peq_update(
     dsp_engine *engine,

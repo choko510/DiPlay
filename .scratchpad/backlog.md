@@ -1,4 +1,4 @@
-# 未完了・根拠待ち — PR #45
+# 未完了・根拠待ち
 
 ## P0 — 受入れを止めているもの
 
@@ -13,6 +13,13 @@
 - [ ] 修正後の二回目独立レビューはユーザー指示により `NOT_RUN`。G8は `NO_GO_THIS_RUN` のまま扱う。
 
 ## P1 — 計測してから判断
+
+- [ ] 車速連動音量（Draft PR #83）をTS10/K706実機で受入れ: GPSのみでの速度取得（トンネル・停車・低速でのヒステリシス）、GPS喪失2.5s保持→停車床、音量追随の聴感（歪み・音色変化・ポップ・段差なし）、通話/ナビ/アシスタントに適用されないこと、CPU負荷、バックグラウンド再生中の挙動。
+- [ ] 車速連動とCarPlay iAP2測位の共有FGS `location` を、Android 10 TS10/K706実機の画面OFF・Activity停止・省電力制限下で確認する。権限取消/再付与時のiAP2再購読は実装・単体テスト済みで、実機確認が残る。
+- [ ] 車速カーブの速度ポイント編集UIは未実装。要求減衰とnative適用値の表示は実装済み。
+- [ ] 車速のASan/UBSanを利用可能な環境で実行する（現状はローカル `-lasan`/`-lubsan` 不在、GitHub Actionsもリポジトリ設定で無効のためBLOCKED_ENV）。
+- [ ] DSP OFFのフェード後bypass、OFF/ON・preset変更・最大幅変更・AudioTrack再生成・CarPlay再接続時の音量段差・減衰保持を実機確認する（コード経路とfallback rampは実装済み）。
+- [ ] 診断記録のON/OFF時CPU影響、CSV/JSONの実機保存・共有、1Hz記録の長時間動作を確認する。
 
 - [ ] 音声192-packet drop-newest方針の変更は同一端末A/Bで遅延・欠落・再接続を比較してから。
 - [ ] 動画の `receivedToCodecSurfaceReleaseMs` と**実表示遅延**を分け、MAIN/ALT、復旧、CPU/GC/FD/soakを記録。Surface recoveryは証拠が揃うまでdefault-off。ログ処理の最適化も実測後。

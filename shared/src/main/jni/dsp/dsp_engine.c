@@ -20,7 +20,8 @@ struct dsp_engine {
     int channels;
     int max_frames;
     dsp_graph graph;
-    _Atomic uint32_t diagnostic_values[8];
+    _Atomic uint32_t diagnostic_values[17];
+    _Atomic uint32_t clipping_counts[4];
     _Atomic uint32_t processed_frames;
     _Atomic uint32_t processed_blocks;
     _Atomic uint32_t non_finite_input_samples;
@@ -161,8 +162,11 @@ dsp_engine *dsp_engine_create_with_studio(
     if (engine == NULL) {
         return NULL;
     }
-    for (size_t index = 0; index < 8; index++) {
+    for (size_t index = 0; index < 17; index++) {
         atomic_init(&engine->diagnostic_values[index], float_to_bits(0.0f));
+    }
+    for (size_t index = 0; index < 4; index++) {
+        atomic_init(&engine->clipping_counts[index], 0);
     }
     atomic_init(&engine->processed_frames, 0);
     atomic_init(&engine->processed_blocks, 0);
@@ -259,6 +263,21 @@ dsp_engine *dsp_engine_create(
         &macro_config,
         &smart_loudness_config,
         &dynamic_bass_config);
+}
+
+int dsp_engine_set_speed_volume(dsp_engine *engine, double linear_gain, int immediate) {
+    if (!engine_is_prepared(engine) || !isfinite(linear_gain) || linear_gain < 0.5 || linear_gain > 1.0) {
+        return 0;
+    }
+    const dsp_speed_comp_config config = {.linear_gain = linear_gain};
+    if (immediate) return dsp_graph_set_speed_comp_config(&engine->graph, &config);
+    return dsp_graph_ramp_speed_comp_gain(&engine->graph, linear_gain) == DSP_GRAPH_HOT_APPLIED;
+}
+
+int dsp_engine_get_speed_volume_state(dsp_engine *engine, double *current, double *target) {
+    if (!engine_is_prepared(engine) || current == NULL || target == NULL) return 0;
+    dsp_graph_get_speed_comp_gains(&engine->graph, current, target);
+    return 1;
 }
 
 int dsp_engine_enqueue_hot_update(dsp_engine *engine, const dsp_engine_hot_update *update) {
@@ -697,9 +716,10 @@ dsp_status dsp_engine_process(
             hot_read_index++;
             continue;
         }
+        const uint32_t graph_field_mask = update->field_mask;
         const int studio_hot_result = dsp_graph_apply_hot(
                 &engine->graph,
-                update->field_mask,
+                graph_field_mask,
                 update->gain_db,
                 update->gain_linear,
                 &update->macro,
@@ -723,16 +743,12 @@ dsp_status dsp_engine_process(
             hot_read_index++;
             continue;
         }
-        if (studio_hot_result == DSP_GRAPH_HOT_APPLIED) {
-            if (dsp_graph_hot_transition_pending(&engine->graph)) {
-                engine->active_hot_ack_token = update->generation_token;
-                engine->active_hot_context_token = update->hot_context_token;
-                engine->active_hot_ack_after_ramp = 1;
-            } else {
-                processed_hot_token = update->generation_token;
-            }
+        if (dsp_graph_hot_transition_pending(&engine->graph)) {
+            engine->active_hot_ack_token = update->generation_token;
+            engine->active_hot_context_token = update->hot_context_token;
+            engine->active_hot_ack_after_ramp = 1;
         } else {
-            saturating_add_counter(&engine->native_error_count, 1);
+            processed_hot_token = update->generation_token;
         }
         hot_read_index++;
     }
@@ -742,14 +758,16 @@ dsp_status dsp_engine_process(
     cancel_stale_protective_hot_ramp(
         engine, atomic_load_explicit(&engine->hot_last_generation, memory_order_acquire));
 
-    dsp_graph_process(
+    dsp_graph_block_metrics block_metrics;
+    dsp_graph_process_with_metrics(
         &engine->graph,
         input,
         output,
         (size_t)frames,
         (size_t)channels,
         &non_finite_input,
-        &non_finite_output);
+        &non_finite_output,
+        &block_metrics);
     if (engine->active_local_peq_ack_token != 0 &&
         !dsp_graph_local_peq_transition_active(&engine->graph)) {
         if (engine->active_local_peq_generation == atomic_load_explicit(
@@ -803,6 +821,27 @@ dsp_status dsp_engine_process(
             float_to_bits(metrics[index]),
             memory_order_relaxed);
     }
+    const float stage_metrics[9] = {
+        block_metrics.pre_limiter_peak[0],
+        block_metrics.pre_limiter_peak[1],
+        block_metrics.post_limiter_peak[0],
+        block_metrics.post_limiter_peak[1],
+        block_metrics.post_speed_peak[0],
+        block_metrics.post_speed_peak[1],
+        block_metrics.final_peak[0],
+        block_metrics.final_peak[1],
+        block_metrics.limiter_reduction_db,
+    };
+    for (size_t index = 0; index < 9; index++) {
+        atomic_store_explicit(
+            &engine->diagnostic_values[index + 8],
+            float_to_bits(stage_metrics[index]),
+            memory_order_relaxed);
+    }
+    saturating_add_counter(&engine->clipping_counts[0], block_metrics.clipping_pre_limiter);
+    saturating_add_counter(&engine->clipping_counts[1], block_metrics.clipping_post_limiter);
+    saturating_add_counter(&engine->clipping_counts[2], block_metrics.clipping_post_speed);
+    saturating_add_counter(&engine->clipping_counts[3], block_metrics.clipping_final);
     return DSP_STATUS_OK;
 }
 
@@ -828,8 +867,11 @@ dsp_status dsp_engine_reset(dsp_engine *engine) {
     atomic_store_explicit(&engine->non_finite_input_samples, 0, memory_order_relaxed);
     atomic_store_explicit(&engine->non_finite_output_samples, 0, memory_order_relaxed);
     atomic_store_explicit(&engine->native_error_count, 0, memory_order_relaxed);
-    for (size_t index = 0; index < 8; index++) {
+    for (size_t index = 0; index < 17; index++) {
         atomic_store_explicit(&engine->diagnostic_values[index], float_to_bits(0.0f), memory_order_relaxed);
+    }
+    for (size_t index = 0; index < 4; index++) {
+        atomic_store_explicit(&engine->clipping_counts[index], 0, memory_order_relaxed);
     }
     return DSP_STATUS_OK;
 }
@@ -871,6 +913,32 @@ dsp_status dsp_engine_get_diagnostics(const dsp_engine *engine, dsp_engine_diagn
         atomic_load_explicit(&engine->diagnostic_values[6], memory_order_relaxed));
     diagnostics->output_rms[1] = (double)bits_to_float(
         atomic_load_explicit(&engine->diagnostic_values[7], memory_order_relaxed));
+    diagnostics->pre_limiter_peak[0] = (double)bits_to_float(
+        atomic_load_explicit(&engine->diagnostic_values[8], memory_order_relaxed));
+    diagnostics->pre_limiter_peak[1] = (double)bits_to_float(
+        atomic_load_explicit(&engine->diagnostic_values[9], memory_order_relaxed));
+    diagnostics->post_limiter_peak[0] = (double)bits_to_float(
+        atomic_load_explicit(&engine->diagnostic_values[10], memory_order_relaxed));
+    diagnostics->post_limiter_peak[1] = (double)bits_to_float(
+        atomic_load_explicit(&engine->diagnostic_values[11], memory_order_relaxed));
+    diagnostics->post_speed_peak[0] = (double)bits_to_float(
+        atomic_load_explicit(&engine->diagnostic_values[12], memory_order_relaxed));
+    diagnostics->post_speed_peak[1] = (double)bits_to_float(
+        atomic_load_explicit(&engine->diagnostic_values[13], memory_order_relaxed));
+    diagnostics->final_peak[0] = (double)bits_to_float(
+        atomic_load_explicit(&engine->diagnostic_values[14], memory_order_relaxed));
+    diagnostics->final_peak[1] = (double)bits_to_float(
+        atomic_load_explicit(&engine->diagnostic_values[15], memory_order_relaxed));
+    diagnostics->limiter_reduction_db = (double)bits_to_float(
+        atomic_load_explicit(&engine->diagnostic_values[16], memory_order_relaxed));
+    diagnostics->clipping_pre_limiter =
+        atomic_load_explicit(&engine->clipping_counts[0], memory_order_relaxed);
+    diagnostics->clipping_post_limiter =
+        atomic_load_explicit(&engine->clipping_counts[1], memory_order_relaxed);
+    diagnostics->clipping_post_speed =
+        atomic_load_explicit(&engine->clipping_counts[2], memory_order_relaxed);
+    diagnostics->clipping_final =
+        atomic_load_explicit(&engine->clipping_counts[3], memory_order_relaxed);
     diagnostics->processed_frames = atomic_load_explicit(&engine->processed_frames, memory_order_relaxed);
     diagnostics->processed_blocks = atomic_load_explicit(&engine->processed_blocks, memory_order_relaxed);
     diagnostics->non_finite_input_samples =

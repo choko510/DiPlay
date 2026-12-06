@@ -1,13 +1,16 @@
 package com.shilapi.xcertplay.dsp
 
-import android.content.Context
 import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 import androidx.core.content.edit
+import com.shilapi.xcertplay.DiPlaySessionService
 import com.shilapi.xcertplay.media.dsp.DspImpulseResponse
 import com.shilapi.xcertplay.media.dsp.DspCabinMeasurementCsv
 import com.shilapi.xcertplay.media.dsp.DspCabinMeasurementParseResult
@@ -60,6 +63,8 @@ internal class DspProfileRuntime private constructor(
     private val playbackRouteOwners = PlaybackRouteOwners()
     private val studioApplyLock = Any()
     private val studioApplyGeneration = AtomicLong()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var masterShutdownToken = 0L
     private val pendingStudioExitOperations = AtomicLong()
     internal var afterStudioFeatureFlagRuntimeApplyForTest: (() -> Unit)? = null
     internal var afterStudioWorkspaceApplyForTest: (() -> Unit)? = null
@@ -82,6 +87,16 @@ internal class DspProfileRuntime private constructor(
         )
     }
     val configProvider: DspConfigProvider = runtimeConfig
+    internal val speedCompensation: DspSpeedCompensationRuntime by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        DspSpeedCompensationRuntime(
+            context = applicationContext,
+            publishConfig = { config -> runtimeConfig.updateSpeedCompensation(config) },
+            dspEnabledProvider = { isDspEnabled() },
+            onSpeedLocationActiveChanged = { active ->
+                DiPlaySessionService.syncSpeedLocation(active)
+            },
+        )
+    }
 
     init {
         customProfileWorkspaceSave.recoverPending()
@@ -471,14 +486,66 @@ internal class DspProfileRuntime private constructor(
 
     fun setMasterEnabledAsync(enabled: Boolean, onComplete: () -> Unit) {
         val generation = nextStudioApplyGeneration()
+        masterShutdownToken++
+        if (!enabled && dspEnabled.get() && speedCompensation.beginDspShutdownFade()) {
+            awaitSpeedFadeThenDisable(generation, onComplete)
+            return
+        }
+        speedCompensation.endDspShutdownFade()
         ioExecutor.execute {
             if (generation == studioApplyGeneration.get()) {
                 val profile = activeProfile.get()
                 val impulse = impulseResponseFor(profile)
                 applyWithImpulse(profile, enabled, impulse, generation)
             }
-            Handler(Looper.getMainLooper()).post(onComplete)
+            mainHandler.post(onComplete)
         }
+    }
+
+    private fun awaitSpeedFadeThenDisable(
+        generation: Long,
+        onComplete: () -> Unit,
+    ) {
+        val expectedToken = masterShutdownToken
+        val deadline = SystemClock.uptimeMillis() + DSP_SHUTDOWN_FADE_TIMEOUT_MILLIS
+        lateinit var poll: Runnable
+        poll = Runnable {
+            if (expectedToken != masterShutdownToken) {
+                onComplete()
+                return@Runnable
+            }
+            if (generation != studioApplyGeneration.get()) {
+                speedCompensation.endDspShutdownFade()
+                onComplete()
+                return@Runnable
+            }
+            val remaining = speedCompensation.dspShutdownAttenuationDb()
+            if (remaining > DSP_SHUTDOWN_FADE_EPSILON_DB) {
+                if (SystemClock.uptimeMillis() < deadline) {
+                    mainHandler.postDelayed(poll, DSP_SHUTDOWN_FADE_POLL_MILLIS)
+                } else {
+                    // Keep the graph rather than exposing an upward jump from the compensated
+                    // level to raw PCM.
+                    Log.w(TAG, "DSP disable deferred: speed fade did not converge")
+                    speedCompensation.endDspShutdownFade()
+                    onComplete()
+                }
+                return@Runnable
+            }
+            ioExecutor.execute {
+                if (expectedToken == masterShutdownToken &&
+                    generation == studioApplyGeneration.get() && dspEnabled.get()
+                ) {
+                    val profile = activeProfile.get()
+                    applyWithImpulse(profile, false, impulseResponseFor(profile), generation)
+                }
+                mainHandler.post {
+                    speedCompensation.endDspShutdownFade()
+                    onComplete()
+                }
+            }
+        }
+        mainHandler.post(poll)
     }
 
     internal fun encodeProfileDraftForSavedState(profile: DspAudioProfile): String =
@@ -549,8 +616,9 @@ internal class DspProfileRuntime private constructor(
             if (generation != null && generation != studioApplyGeneration.get()) return false
             activeStudioWorkspace.set(workspace)
             activeProfile.set(profile)
-            dspEnabled.set(enabled)
+            val wasEnabled = dspEnabled.getAndSet(enabled)
             runtimeConfig.update(resolved)
+            if (wasEnabled != enabled) speedCompensation.onDspEnabledChanged()
             preferences.edit()
                 .putBoolean(KEY_DSP_ENABLED, enabled)
                 .putString(KEY_SELECTED_PROFILE_ID, profile.id)
@@ -572,8 +640,9 @@ internal class DspProfileRuntime private constructor(
             if (generation != null && generation != studioApplyGeneration.get()) return false
             activeStudioWorkspace.set(snapshot)
             activeProfile.set(snapshot.baseProfileSnapshot)
-            dspEnabled.set(enabled)
+            val wasEnabled = dspEnabled.getAndSet(enabled)
             runtimeConfig.update(resolved)
+            if (wasEnabled != enabled) speedCompensation.onDspEnabledChanged()
             return true
         }
     }
@@ -706,12 +775,20 @@ internal class DspProfileRuntime private constructor(
     }
 
     companion object {
+        private const val TAG = "DspProfileRuntime"
         private const val PREFERENCES_NAME = "dsp_profile_selection"
         private const val KEY_DSP_ENABLED = "enabled"
         private const val KEY_SELECTED_PROFILE_ID = "selected_profile_id"
         private const val DEFAULT_PROFILE_ID = "flat"
+        private const val DSP_SHUTDOWN_FADE_TIMEOUT_MILLIS = 14_000L
+        private const val DSP_SHUTDOWN_FADE_POLL_MILLIS = 100L
+        private const val DSP_SHUTDOWN_FADE_EPSILON_DB = 0.01
         private val CUSTOM_PROFILE_IDS = setOf("custom1", "custom2")
         @Volatile private var instance: DspProfileRuntime? = null
+
+        fun isEnabled(context: Context): Boolean =
+            context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_DSP_ENABLED, false)
 
         fun get(context: Context): DspProfileRuntime = instance ?: synchronized(this) {
             instance ?: DspProfileRuntime(context).also { instance = it }

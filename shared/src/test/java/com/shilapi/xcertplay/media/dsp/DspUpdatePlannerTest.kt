@@ -342,6 +342,27 @@ class DspUpdatePlannerTest {
     }
 
     @Test
+    fun speedChangesAreInvisibleToTheRuntimeConfigDiff() {
+        val current = DspRuntimeConfig(enabled = true)
+        val driving = current.withSpeedCompensation(
+            DspSpeedCompensationConfig.fromAttenuationDb(2.0, sequence = 5L),
+        )
+
+        assertEquals(emptySet<DspRuntimeField>(), DspUpdatePlanner.diff(current, driving))
+        assertEquals(
+            DspUpdatePlan.HOT,
+            DspUpdatePlanner.classify(current, driving, true, true, 0, 0, true),
+        )
+        assertFalse(current.canApplyStudioHotUpdateTo(driving))
+        assertFalse(driving.canApplyStudioHotUpdateTo(current))
+        assertEquals(
+            current.prepare(FORMAT).appliedPreampDb,
+            driving.prepare(FORMAT).appliedPreampDb,
+            1.0e-9,
+        )
+    }
+
+    @Test
     fun masterSwitchAndOtherNonHotFieldsAreNeverClassifiedAsHot() {
         val current = DspRuntimeConfig(enabled = true)
         val disabled = DspRuntimeConfig(enabled = false)
@@ -378,4 +399,7 @@ class DspUpdatePlannerTest {
         )
     }
 
+    private companion object {
+        val FORMAT = DspAudioFormat(sampleRate = 48_000, channels = 2)
+    }
 }

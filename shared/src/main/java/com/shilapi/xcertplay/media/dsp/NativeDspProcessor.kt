@@ -1,6 +1,7 @@
 package com.shilapi.xcertplay.media.dsp
 
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicReference
 
 internal interface NativeDspBindings {
     fun create(
@@ -53,6 +54,9 @@ internal interface NativeDspBindings {
         convolverSamples,
         harmonicValues,
     )
+    fun setSpeedVolume(handle: Long, gain: Double, immediate: Boolean): Boolean = true
+    fun speedVolumeCurrentGain(handle: Long): Double = 1.0
+    fun speedVolumeTargetGain(handle: Long): Double = 1.0
     fun process(
         handle: Long,
         input: ByteBuffer,
@@ -192,6 +196,13 @@ internal object NativeDspJni : NativeDspBindings {
         update.dynamicsCoefficients,
         update.dynamicEqCoefficients,
     )
+
+    override fun setSpeedVolume(handle: Long, gain: Double, immediate: Boolean): Boolean =
+        nativeSetSpeedVolume(handle, gain, immediate) == 0
+
+    override fun speedVolumeCurrentGain(handle: Long): Double = nativeGetSpeedVolumeCurrent(handle)
+
+    override fun speedVolumeTargetGain(handle: Long): Double = nativeGetSpeedVolumeTarget(handle)
 
     override fun applyPreampHot(handle: Long, update: DspPreparedPreampHotUpdate): Int = nativeApplyPreampHot(
         handle, update.version, update.generation, update.editorOwnerEpoch, update.rendererOwnerToken,
@@ -335,6 +346,9 @@ internal object NativeDspJni : NativeDspBindings {
         gainLinear: Double,
         gainPairValidated: Boolean,
     ): Int
+    private external fun nativeSetSpeedVolume(handle: Long, gain: Double, immediate: Boolean): Int
+    private external fun nativeGetSpeedVolumeCurrent(handle: Long): Double
+    private external fun nativeGetSpeedVolumeTarget(handle: Long): Double
     private external fun nativePrepareLocalPeqUpdate(
         handle: Long,
         eqCoefficients: DoubleArray,
@@ -427,10 +441,14 @@ internal class NativeDspProcessor internal constructor(
     private val meterValues = DoubleArray(DIAGNOSTIC_VALUE_COUNT)
     private val counters = LongArray(DIAGNOSTIC_COUNTER_COUNT)
     @Volatile private var localNativeErrors = 0L
+    @Volatile private var budgetOverruns = 0L
     @Volatile private var hotEditorOwnerEpoch = 0L
     @Volatile private var hotRendererOwnerToken = 0L
     @Volatile private var hotPcmFormatEpoch = 0L
     @Volatile private var hotContextToken = 0
+    private val pendingSpeedVolume = AtomicReference<DspSpeedCompensationConfig?>(null)
+    @Volatile private var lastSentSpeedVolume = DspSpeedCompensationConfig.NEUTRAL
+    @Volatile private var appliedSpeedSequence = 0L
 
     override fun bindHotUpdateContext(
         editorOwnerEpoch: Long,
@@ -481,6 +499,78 @@ internal class NativeDspProcessor internal constructor(
 
     override fun hotUpdateContextToken(): Int = hotContextToken
 
+    private fun recordInitialSpeedVolume(config: DspSpeedCompensationConfig) {
+        lastSentSpeedVolume = config
+        appliedSpeedSequence = config.sequence
+        pendingSpeedVolume.set(null)
+    }
+
+    override fun setSpeedVolume(config: DspSpeedCompensationConfig, immediate: Boolean) {
+        val handle = nativeHandle
+        if (handle <= 0L) return
+        if (config.linearGain == lastSentSpeedVolume.linearGain) {
+            lastSentSpeedVolume = config
+            appliedSpeedSequence = config.sequence
+            pendingSpeedVolume.set(null)
+            return
+        }
+        if (!immediate) {
+            pendingSpeedVolume.set(config)
+            return
+        }
+        if (applySpeedVolume(handle, config, immediate = true)) {
+            lastSentSpeedVolume = config
+            appliedSpeedSequence = config.sequence
+            pendingSpeedVolume.set(null)
+        }
+    }
+
+    override fun speedVolumeSequence(): Long = appliedSpeedSequence
+
+    override fun speedVolumeCurrentGain(): Double {
+        val handle = nativeHandle
+        if (handle <= 0L) return lastKnownSpeedGain()
+        return try {
+            bindings.speedVolumeCurrentGain(handle)
+        } catch (_: Exception) {
+            lastKnownSpeedGain()
+        } catch (_: LinkageError) {
+            lastKnownSpeedGain()
+        }
+    }
+
+    override fun speedVolumeTargetGain(): Double {
+        val handle = nativeHandle
+        if (handle <= 0L) return lastKnownSpeedGain()
+        return try {
+            bindings.speedVolumeTargetGain(handle)
+        } catch (_: Exception) {
+            lastKnownSpeedGain()
+        } catch (_: LinkageError) {
+            lastKnownSpeedGain()
+        }
+    }
+
+    private fun lastKnownSpeedGain(): Double =
+        lastSentSpeedVolume.linearGain.coerceIn(
+            DspSpeedCompensationConfig.MIN_LINEAR_GAIN,
+            1.0,
+        )
+
+    private fun applySpeedVolume(handle: Long, config: DspSpeedCompensationConfig, immediate: Boolean): Boolean {
+        val applied = try {
+            bindings.setSpeedVolume(handle, config.linearGain, immediate)
+        } catch (_: SecurityException) {
+            false
+        } catch (_: LinkageError) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+        if (!applied) localNativeErrors++
+        return applied
+    }
+
     override fun process(input: ByteBuffer, output: ByteBuffer, frames: Int): DspProcessResult {
         val expectedByteCount = frames.toLong() * format.channels * Float.SIZE_BYTES
         if (
@@ -491,7 +581,16 @@ internal class NativeDspProcessor internal constructor(
             return result.failure(frames, latencyFrames, DspBypassReason.INVALID_BUFFER)
         }
 
+        val pendingSpeed = pendingSpeedVolume.getAndSet(null)
+        if (pendingSpeed != null && pendingSpeed.linearGain != lastSentSpeedVolume.linearGain) {
+            if (applySpeedVolume(nativeHandle, pendingSpeed, immediate = false)) {
+                lastSentSpeedVolume = pendingSpeed
+                appliedSpeedSequence = pendingSpeed.sequence
+            }
+        }
+
         val startNs = System.nanoTime()
+        var durationNs = 0L
         val status = try {
             try {
                 bindings.process(
@@ -513,7 +612,11 @@ internal class NativeDspProcessor internal constructor(
                 -1
             }
         } finally {
-            nativeProcessTiming.record(System.nanoTime() - startNs)
+            durationNs = System.nanoTime() - startNs
+            nativeProcessTiming.record(durationNs)
+            if (durationNs > frames.toLong() * 1_000_000_000L / format.sampleRate) {
+                budgetOverruns++
+            }
         }
         if (status != NATIVE_OK) {
             localNativeErrors++
@@ -763,6 +866,7 @@ internal class NativeDspProcessor internal constructor(
             )
         }
         return DspDiagnosticsSnapshot(
+            available = true,
             processedFrames = counters[0],
             processedBlocks = counters[1],
             nonFiniteInputSamples = counters[2],
@@ -776,6 +880,20 @@ internal class NativeDspProcessor internal constructor(
             outputPeakR = meterValues[5],
             outputRmsL = meterValues[6],
             outputRmsR = meterValues[7],
+            preLimiterPeakL = meterValues[8],
+            preLimiterPeakR = meterValues[9],
+            postLimiterPeakL = meterValues[10],
+            postLimiterPeakR = meterValues[11],
+            postSpeedPeakL = meterValues[12],
+            postSpeedPeakR = meterValues[13],
+            finalPeakL = meterValues[14],
+            finalPeakR = meterValues[15],
+            limiterReductionDb = meterValues[16],
+            clippingPreLimiter = counters[5],
+            clippingPostLimiter = counters[6],
+            clippingPostSpeed = counters[7],
+            clippingFinal = counters[8],
+            budgetOverruns = budgetOverruns,
             nativeProcessUs = nativeProcessTiming.snapshot(),
         )
     }
@@ -788,6 +906,7 @@ internal class NativeDspProcessor internal constructor(
         val handle = nativeHandle
         if (handle <= 0L) return
         nativeHandle = 0L
+        pendingSpeedVolume.set(null)
         bindings.destroy(handle)
     }
 
@@ -795,8 +914,22 @@ internal class NativeDspProcessor internal constructor(
         private const val NATIVE_OK = 0
         private const val NATIVE_QUEUE_FULL = 5
         private const val DSP_STATUS_STALE_UPDATE = 7
-        private const val DIAGNOSTIC_VALUE_COUNT = 8
-        private const val DIAGNOSTIC_COUNTER_COUNT = 5
+        private const val DIAGNOSTIC_VALUE_COUNT = 17
+        private const val DIAGNOSTIC_COUNTER_COUNT = 9
+
+        private fun speedVolumeApplied(
+            bindings: NativeDspBindings,
+            handle: Long,
+            linearGain: Double,
+        ): Boolean = try {
+            bindings.setSpeedVolume(handle, linearGain, true)
+        } catch (_: SecurityException) {
+            false
+        } catch (_: LinkageError) {
+            false
+        } catch (_: Exception) {
+            false
+        }
 
         fun createOrNull(
             format: DspAudioFormat,
@@ -842,7 +975,21 @@ internal class NativeDspProcessor internal constructor(
                     runCatching { bindings.destroy(handle) }
                     return null
                 }
-                NativeDspProcessor(format, handle, bindings, latencyFrames, interchannelRelativeDelayFrames)
+                val requestedSpeed = runtimeConfig.speedCompensation
+                // Speed is an optional layer: a failure to seed it must not turn a working DSP
+                // pipeline into a fallback. The sink retries the latest value on the next block.
+                val initialSpeedApplied = requestedSpeed.isNeutral ||
+                    speedVolumeApplied(bindings, handle, requestedSpeed.linearGain)
+                val initialSpeed = if (initialSpeedApplied) {
+                    requestedSpeed
+                } else {
+                    DspSpeedCompensationConfig.NEUTRAL
+                }
+                val processor = NativeDspProcessor(
+                    format, handle, bindings, latencyFrames, interchannelRelativeDelayFrames,
+                )
+                processor.recordInitialSpeedVolume(initialSpeed)
+                processor
             } catch (_: SecurityException) {
                 if (handle > 0L) runCatching { bindings.destroy(handle) }
                 null

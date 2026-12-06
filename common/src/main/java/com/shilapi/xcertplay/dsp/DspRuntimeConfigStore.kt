@@ -2,9 +2,12 @@ package com.shilapi.xcertplay.dsp
 
 import com.shilapi.xcertplay.media.dsp.DspConfigProvider
 import com.shilapi.xcertplay.media.dsp.DspConfigSnapshot
+import com.shilapi.xcertplay.media.dsp.DspDiagnosticsSnapshot
 import com.shilapi.xcertplay.media.dsp.DspRendererApplyPhase
 import com.shilapi.xcertplay.media.dsp.DspRendererApplyStatus
 import com.shilapi.xcertplay.media.dsp.DspRuntimeConfig
+import com.shilapi.xcertplay.media.dsp.DspSpeedCompensationApplied
+import com.shilapi.xcertplay.media.dsp.DspSpeedCompensationConfig
 import java.io.Closeable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -18,10 +21,28 @@ internal class DspRuntimeConfigStore(initialConfig: DspRuntimeConfig = DspRuntim
     private val studioLocalWarmAllowed = AtomicBoolean(false)
     private val rendererApplyState = AtomicReference(RendererApplyState(null, null))
     private val listeners = CopyOnWriteArrayList<(DspConfigSnapshot) -> Unit>()
+    private val speedListeners = CopyOnWriteArrayList<(DspSpeedCompensationConfig) -> Unit>()
+    @Volatile private var speedTelemetryOwner = 0L
+    @Volatile private var appliedSpeedSequence = 0L
+    @Volatile private var appliedSpeedCurrent = 1.0
+    @Volatile private var appliedSpeedTarget = 1.0
+    @Volatile private var hasAppliedSpeed = false
+    // Seqlock: claim/clear (control thread) and report (audio thread) are serialized without a
+    // lock or allocation on the audio thread. A report that loses the CAS simply skips this
+    // interval; the next one retries.
+    private val speedTelemetryStamp = AtomicLong()
     private val playbackSampleRates = ConcurrentHashMap<Any, PlaybackSampleRate>()
     private val nextPlaybackSampleRateRevision = AtomicLong()
+    private val audioPathDiagnosticsSource = AtomicReference<(() -> DspDiagnosticsSnapshot?)?>(null)
 
     override fun snapshot(): DspRuntimeConfig = current.get().config
+
+    override fun registerAudioPathDiagnostics(source: () -> DspDiagnosticsSnapshot?) {
+        audioPathDiagnosticsSource.set(source)
+    }
+
+    override fun audioPathDiagnostics(): DspDiagnosticsSnapshot? =
+        audioPathDiagnosticsSource.get()?.invoke()
 
     override fun studioHotUpdatesEnabled(): Boolean = studioHotUpdatesAllowed.get()
 
@@ -103,9 +124,151 @@ internal class DspRuntimeConfigStore(initialConfig: DspRuntimeConfig = DspRuntim
         return Closeable { listeners.remove(listener) }
     }
 
+    override fun addSpeedCompensationListener(listener: (DspSpeedCompensationConfig) -> Unit): Closeable {
+        speedListeners.add(listener)
+        runCatching { listener(current.get().config.speedCompensation) }
+        return Closeable { speedListeners.remove(listener) }
+    }
+
     fun update(config: DspRuntimeConfig) {
-        if (current.get().config.hasSameEffectiveSettings(config)) return
-        val next = current.updateAndGet { previous -> DspConfigSnapshot(previous.generation + 1, config) }
+        // Speed compensation is transient runtime state owned by this store; it is layered on
+        // top of whatever the profile/workspace update produced so a profile save can never
+        // clear or persist it.
+        merge { snapshot -> config.withSpeedCompensationIfDifferent(snapshot.config.speedCompensation) }
+    }
+
+    /**
+     * Speed is a separate control channel: it updates the config snapshot without changing the
+     * generation or the renderer apply status. Pipeline preparation, HOT ACKs, and AudioTrack
+     * rebuilds therefore cannot be triggered by a speed change.
+     */
+    fun updateSpeedCompensation(config: DspSpeedCompensationConfig) {
+        while (true) {
+            val snapshot = current.get()
+            if (snapshot.config.speedCompensation == config) return
+            val target = snapshot.config.withSpeedCompensation(config)
+            val next = DspConfigSnapshot(snapshot.generation, target)
+            if (current.compareAndSet(snapshot, next)) {
+                speedListeners.forEach { listener -> runCatching { listener(config) } }
+                return
+            }
+        }
+    }
+
+    override fun speedCompensation(): DspSpeedCompensationConfig = current.get().config.speedCompensation
+
+    override fun claimSpeedCompensationTelemetryOwner(ownerToken: Long) {
+        if (ownerToken <= 0L) return
+        while (true) {
+            val stamp = speedTelemetryStamp.get()
+            if (stamp and 1L != 0L) {
+                Thread.yield()
+                continue
+            }
+            if (!speedTelemetryStamp.compareAndSet(stamp, stamp + 1L)) continue
+            try {
+                if (ownerToken <= speedTelemetryOwner) return
+                speedTelemetryOwner = ownerToken
+                appliedSpeedSequence = 0L
+                appliedSpeedCurrent = 1.0
+                appliedSpeedTarget = 1.0
+                hasAppliedSpeed = false
+            } finally {
+                speedTelemetryStamp.set(stamp + 2L)
+            }
+            return
+        }
+    }
+
+    override fun reportSpeedCompensationApplied(
+        ownerToken: Long,
+        sequence: Long,
+        currentLinearGain: Double,
+        targetLinearGain: Double,
+    ) {
+        if (sequence < 0L || !currentLinearGain.isFinite() || !targetLinearGain.isFinite()) return
+        if (currentLinearGain !in DspSpeedCompensationConfig.MIN_LINEAR_GAIN..1.0 ||
+            targetLinearGain !in DspSpeedCompensationConfig.MIN_LINEAR_GAIN..1.0
+        ) return
+        val stamp = speedTelemetryStamp.get()
+        if (stamp and 1L != 0L || !speedTelemetryStamp.compareAndSet(stamp, stamp + 1L)) return
+        try {
+            if (speedTelemetryOwner != ownerToken) return
+            if (hasAppliedSpeed && sequence < appliedSpeedSequence) return
+            appliedSpeedSequence = sequence
+            appliedSpeedCurrent = currentLinearGain
+            appliedSpeedTarget = targetLinearGain
+            hasAppliedSpeed = true
+        } finally {
+            speedTelemetryStamp.set(stamp + 2L)
+        }
+    }
+
+    override fun clearSpeedCompensationApplied(ownerToken: Long) {
+        val stamp = speedTelemetryStamp.get()
+        if (stamp and 1L != 0L || !speedTelemetryStamp.compareAndSet(stamp, stamp + 1L)) return
+        try {
+            if (speedTelemetryOwner != ownerToken) return
+            hasAppliedSpeed = false
+        } finally {
+            speedTelemetryStamp.set(stamp + 2L)
+        }
+    }
+
+    override fun reportSpeedCompensationApplied(sequence: Long, currentLinearGain: Double, targetLinearGain: Double) {
+        reportSpeedCompensationApplied(speedTelemetryOwner, sequence, currentLinearGain, targetLinearGain)
+    }
+
+    override fun clearSpeedCompensationApplied() {
+        clearSpeedCompensationApplied(speedTelemetryOwner)
+    }
+
+    override fun speedCompensationApplied(): DspSpeedCompensationApplied? {
+        repeat(4) {
+            val stamp = speedTelemetryStamp.get()
+            if (stamp and 1L != 0L) return@repeat
+            if (!hasAppliedSpeed) {
+                if (speedTelemetryStamp.get() == stamp) return null
+                return@repeat
+            }
+            val applied = DspSpeedCompensationApplied(
+                appliedSpeedSequence,
+                appliedSpeedCurrent,
+                appliedSpeedTarget,
+            )
+            if (speedTelemetryStamp.get() == stamp) return applied
+        }
+        return null
+    }
+
+    private fun DspRuntimeConfig.withSpeedCompensationIfDifferent(
+        speedCompensation: DspSpeedCompensationConfig,
+    ): DspRuntimeConfig = if (this.speedCompensation == speedCompensation) {
+        this
+    } else {
+        withSpeedCompensation(speedCompensation)
+    }
+
+    /**
+     * Publishes a merged config from the latest committed snapshot.
+     *
+     * Both the transient speed layer and the profile layer are merged into one immutable config
+     * that is swapped with a CAS loop, so a profile update and a speed update can never publish
+     * a stale composition of the two (for example an old profile paired with an old speed layer).
+     */
+    private fun merge(transform: (DspConfigSnapshot) -> DspRuntimeConfig) {
+        var published: DspConfigSnapshot? = null
+        while (published == null) {
+            val snapshot = current.get()
+            val target = transform(snapshot)
+            if (target == snapshot.config || snapshot.config.hasSameEffectiveSettings(target)) return
+            val next = DspConfigSnapshot(snapshot.generation + 1, target)
+            if (current.compareAndSet(snapshot, next)) published = next
+        }
+        publishSnapshot(published)
+    }
+
+    private fun publishSnapshot(next: DspConfigSnapshot) {
         while (true) {
             val previousState = rendererApplyState.get()
             val previousStatus = previousState.status

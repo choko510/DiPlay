@@ -18,6 +18,7 @@ internal data class AndroidLocationRequest(
 internal interface AndroidLocationConsumer {
     fun onLocation(provider: String, location: Location)
     fun onProviderState(provider: String, enabled: Boolean)
+    fun onTrackingStateChanged(tracking: Boolean) = Unit
 }
 
 /**
@@ -65,22 +66,42 @@ internal class AndroidLocationHub private constructor(
         val providers = request.providers.filter { it in available }.toSet()
         if (providers.isEmpty()) return null
         val effective = request.copy(providers = providers)
-        synchronized(lock) {
+        var trackingChanged = false
+        var trackingNow = false
+        val subscription = synchronized(lock) {
+            subscriptions.values.firstOrNull {
+                it.consumer === consumer && it.request == effective
+            }?.let { return it }
+            val wasTracking = registeredProviders.isNotEmpty()
             val id = nextId++
-            val subscription = Subscription(id, effective, consumer)
-            subscriptions[id] = subscription
-            if (!reconcileLocked()) {
-                subscriptions.remove(id)
-                reconcileLocked()
-                return null
-            }
-            if (registeredProviders.none { it in effective.providers }) {
-                subscriptions.remove(id)
-                reconcileLocked()
-                return null
-            }
-            return subscription
+            val next = Subscription(id, effective, consumer)
+            subscriptions[id] = next
+            // A permission-blocked request is retained so a later grant can resubscribe without
+            // recreating the CarPlay location provider or forcing a reconnect.
+            reconcileLocked()
+            trackingNow = registeredProviders.isNotEmpty()
+            trackingChanged = wasTracking != trackingNow
+            next
         }
+        if (trackingChanged) consumer.onTrackingStateChanged(trackingNow)
+        return subscription
+    }
+
+    fun activeConsumerCount(): Int = synchronized(lock) { subscriptions.size }
+
+    /** Retries permission-blocked registrations after an explicit grant or Activity resume. */
+    fun retryAfterPermissionChange() {
+        var tracking: Boolean
+        var changed = false
+        synchronized(lock) {
+            val wasTracking = registeredProviders.isNotEmpty()
+            reconcileLocked(force = true)
+            tracking = registeredProviders.isNotEmpty()
+            changed = wasTracking != tracking
+        }
+        if (!changed) return
+        val consumers = synchronized(lock) { subscriptions.values.map { it.consumer }.distinct() }
+        for (consumer in consumers) consumer.onTrackingStateChanged(tracking)
     }
 
     private fun notifyProviderState(provider: String, enabled: Boolean) {
@@ -93,13 +114,13 @@ internal class AndroidLocationHub private constructor(
     }
 
     @SuppressLint("MissingPermission")
-    private fun reconcileLocked(): Boolean {
+    private fun reconcileLocked(force: Boolean = false): Boolean {
         val desiredProviders = subscriptions.values
             .flatMap { it.request.providers }
             .toSet()
         val desiredInterval = subscriptions.values.minOfOrNull { it.request.intervalMillis } ?: 0L
         val desiredMinDistance = subscriptions.values.minOfOrNull { it.request.minDistanceMeters } ?: 0f
-        if (desiredProviders == registeredProviders &&
+        if (!force && desiredProviders == registeredProviders &&
             desiredInterval == registeredIntervalMillis &&
             desiredMinDistance == registeredMinDistanceMeters
         ) {

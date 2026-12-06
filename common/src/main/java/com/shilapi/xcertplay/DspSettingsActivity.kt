@@ -2,6 +2,7 @@ package com.shilapi.xcertplay
 
 import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -14,9 +15,10 @@ import com.shilapi.xcertplay.shared.AppLanguage
 class DspSettingsActivity : ComponentActivity() {
     private val locationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            DspProfileRuntime.peekInstance()?.speedCompensation?.onLocationPermissionResult()
+            refreshLocationAccess(force = true)
         }
     private var speedHostAttached = false
+    private var lastObservedFineLocationPermission: Boolean? = null
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppLanguage.localizedContext(newBase))
@@ -61,8 +63,20 @@ class DspSettingsActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshLocationAccess()
         DspProfileRuntime.peekInstance()?.let { runtime ->
             runtime.editorSession.refreshFromRuntime(runtime.selectedProfile(), runtime.isDspEnabled())
+        }
+    }
+
+    private fun refreshLocationAccess(force: Boolean = false) {
+        val granted = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        val changed = lastObservedFineLocationPermission != granted
+        lastObservedFineLocationPermission = granted
+        if (changed || force) {
+            DspProfileRuntime.peekInstance()?.speedCompensation?.onLocationPermissionResult()
+            DiPlaySessionService.refreshLocation()
         }
     }
 

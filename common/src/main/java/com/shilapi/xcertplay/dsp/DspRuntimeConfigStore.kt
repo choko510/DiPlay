@@ -2,6 +2,7 @@ package com.shilapi.xcertplay.dsp
 
 import com.shilapi.xcertplay.media.dsp.DspConfigProvider
 import com.shilapi.xcertplay.media.dsp.DspConfigSnapshot
+import com.shilapi.xcertplay.media.dsp.DspDiagnosticsSnapshot
 import com.shilapi.xcertplay.media.dsp.DspRendererApplyPhase
 import com.shilapi.xcertplay.media.dsp.DspRendererApplyStatus
 import com.shilapi.xcertplay.media.dsp.DspRuntimeConfig
@@ -32,8 +33,16 @@ internal class DspRuntimeConfigStore(initialConfig: DspRuntimeConfig = DspRuntim
     private val speedTelemetryStamp = AtomicLong()
     private val playbackSampleRates = ConcurrentHashMap<Any, PlaybackSampleRate>()
     private val nextPlaybackSampleRateRevision = AtomicLong()
+    private val audioPathDiagnosticsSource = AtomicReference<(() -> DspDiagnosticsSnapshot?)?>(null)
 
     override fun snapshot(): DspRuntimeConfig = current.get().config
+
+    override fun registerAudioPathDiagnostics(source: () -> DspDiagnosticsSnapshot?) {
+        audioPathDiagnosticsSource.set(source)
+    }
+
+    override fun audioPathDiagnostics(): DspDiagnosticsSnapshot? =
+        audioPathDiagnosticsSource.get()?.invoke()
 
     override fun studioHotUpdatesEnabled(): Boolean = studioHotUpdatesAllowed.get()
 

@@ -304,6 +304,7 @@ internal class DspPcmPipeline(
         val pipelineSnapshot = diagnostics.snapshot()
         val processorSnapshot = processor.diagnostics()
         return pipelineSnapshot.copy(
+            available = processorSnapshot.available,
             nonFiniteInputSamples =
                 pipelineSnapshot.nonFiniteInputSamples + processorSnapshot.nonFiniteInputSamples,
             nonFiniteOutputSamples =
@@ -317,6 +318,20 @@ internal class DspPcmPipeline(
             outputPeakR = processorSnapshot.outputPeakR,
             outputRmsL = processorSnapshot.outputRmsL,
             outputRmsR = processorSnapshot.outputRmsR,
+            preLimiterPeakL = processorSnapshot.preLimiterPeakL,
+            preLimiterPeakR = processorSnapshot.preLimiterPeakR,
+            postLimiterPeakL = processorSnapshot.postLimiterPeakL,
+            postLimiterPeakR = processorSnapshot.postLimiterPeakR,
+            postSpeedPeakL = processorSnapshot.postSpeedPeakL,
+            postSpeedPeakR = processorSnapshot.postSpeedPeakR,
+            finalPeakL = processorSnapshot.finalPeakL,
+            finalPeakR = processorSnapshot.finalPeakR,
+            limiterReductionDb = processorSnapshot.limiterReductionDb,
+            clippingPreLimiter = processorSnapshot.clippingPreLimiter,
+            clippingPostLimiter = processorSnapshot.clippingPostLimiter,
+            clippingPostSpeed = processorSnapshot.clippingPostSpeed,
+            clippingFinal = processorSnapshot.clippingFinal,
+            budgetOverruns = processorSnapshot.budgetOverruns,
             nativeProcessUs = processorSnapshot.nativeProcessUs,
             pipelineProcessUs = pipelineProcessTiming.snapshot(),
         )

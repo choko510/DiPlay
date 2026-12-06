@@ -171,7 +171,7 @@ class GpsSpeedSource(
         }
     }
 
-    override fun status(): SpeedSourceStatus = status
+    override fun status(): SpeedSourceStatus = status.copy(locationConsumerCount = hub.activeConsumerCount())
 
     /** Drops the current fix so a re-enabled feature does not replay an old speed. */
     fun invalidate() {

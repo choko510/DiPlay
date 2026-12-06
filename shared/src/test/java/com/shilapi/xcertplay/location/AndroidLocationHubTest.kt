@@ -56,6 +56,18 @@ class AndroidLocationHubTest {
     }
 
     @Test
+    fun duplicateConsumerSubscriptionIsIdempotent() {
+        val hub = AndroidLocationHub.get(context)
+        val consumer = consumer { _, _ -> }
+        val first = requireNotNull(hub.subscribe(request(), consumer))
+        val second = requireNotNull(hub.subscribe(request(), consumer))
+        assertEquals(first, second)
+        assertEquals(1, shadowOf(manager).locationUpdateListeners.size)
+        first.close()
+        assertEquals(0, shadowOf(manager).locationUpdateListeners.size)
+    }
+
+    @Test
     fun providerStateAndUnknownProviderRequestsAreFilteredPerConsumer() {
         val hub = AndroidLocationHub.get(context)
         var gpsStates = mutableListOf<Boolean>()

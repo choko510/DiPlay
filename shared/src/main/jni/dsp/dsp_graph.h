@@ -151,6 +151,18 @@ int dsp_graph_studio_hot_config_is_valid(
     const dsp_dynamic_bass_config *dynamic_bass_config);
 void dsp_graph_reset(dsp_graph *graph);
 void dsp_graph_close(dsp_graph *graph);
+typedef struct {
+    float pre_limiter_peak[2];
+    float post_limiter_peak[2];
+    float post_speed_peak[2];
+    float final_peak[2];
+    float limiter_reduction_db;
+    uint32_t clipping_pre_limiter;
+    uint32_t clipping_post_limiter;
+    uint32_t clipping_post_speed;
+    uint32_t clipping_final;
+} dsp_graph_block_metrics;
+
 void dsp_graph_process(
     dsp_graph *graph,
     const float *input,
@@ -159,5 +171,14 @@ void dsp_graph_process(
     size_t channels,
     uint64_t *non_finite_input,
     uint64_t *non_finite_output);
+void dsp_graph_process_with_metrics(
+    dsp_graph *graph,
+    const float *input,
+    float *output,
+    size_t frames,
+    size_t channels,
+    uint64_t *non_finite_input,
+    uint64_t *non_finite_output,
+    dsp_graph_block_metrics *metrics);
 
 #endif

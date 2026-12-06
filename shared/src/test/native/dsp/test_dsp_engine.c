@@ -369,6 +369,15 @@ static void test_gain_and_meter(void) {
     assert_near(diagnostics.output_rms[1], sqrt(2.5), 1e-6, "output RMS right");
     assert_true(diagnostics.processed_frames == 2, "processed frame counter");
     assert_true(diagnostics.processed_blocks == 1, "processed block counter");
+    assert_near(diagnostics.pre_limiter_peak[0], 1.5, 1e-6, "pre-limiter peak left");
+    assert_near(diagnostics.post_limiter_peak[0], 1.5, 1e-6, "post-limiter peak left");
+    assert_near(diagnostics.post_speed_peak[1], 2.0, 1e-6, "post-speed peak right");
+    assert_near(diagnostics.final_peak[0], 1.5, 1e-6, "final peak left");
+    assert_near(diagnostics.limiter_reduction_db, 0.0, 1e-6, "bypassed limiter reports no reduction");
+    assert_true(diagnostics.clipping_pre_limiter == 2, "pre-limiter clipping counts both channels");
+    assert_true(diagnostics.clipping_post_limiter == 2, "post-limiter clipping counts both channels");
+    assert_true(diagnostics.clipping_post_speed == 2, "post-speed clipping counts both channels");
+    assert_true(diagnostics.clipping_final == 2, "final clipping counts both channels");
     dsp_engine_destroy(engine);
 }
 

@@ -41,6 +41,7 @@ data class SpeedSourceStatus(
     val provider: String? = null,
     val lastFixNanos: Long = Long.MIN_VALUE,
     val rejectReason: String? = null,
+    val locationConsumerCount: Int? = null,
 )
 
 fun interface SpeedFixListener {

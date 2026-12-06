@@ -115,6 +115,26 @@ class DspSpeedCompensationRuntimeTest {
     }
 
     @Test
+    fun dspShutdownFadeReleasesAttenuationBeforeTheGraphIsBypassed() {
+        createRuntime()
+        enableStandard()
+        runtime.attachHost()
+        drive(0.0, ticks = 20)
+        assertEquals(4.0, published.last().attenuationDb, 0.02)
+
+        assertTrue(runtime.beginDspShutdownFade())
+        val ramp = mutableListOf(published.last().attenuationDb)
+        repeat(100) {
+            tick()
+            ramp += published.last().attenuationDb
+        }
+        assertTrue("shutdown must not jump upward", ramp.zipWithNext().all { (a, b) -> b <= a + 1e-9 })
+        assertEquals(0.0, runtime.dspShutdownAttenuationDb(), 0.001)
+        runtime.endDspShutdownFade()
+        assertTrue(runtime.status().running)
+    }
+
+    @Test
     fun gpsLossHoldsThenReturnsToTheStoppedBaseline() {
         createRuntime()
         enableStandard()

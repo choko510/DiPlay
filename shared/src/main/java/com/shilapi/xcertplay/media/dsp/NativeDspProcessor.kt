@@ -441,6 +441,7 @@ internal class NativeDspProcessor internal constructor(
     private val meterValues = DoubleArray(DIAGNOSTIC_VALUE_COUNT)
     private val counters = LongArray(DIAGNOSTIC_COUNTER_COUNT)
     @Volatile private var localNativeErrors = 0L
+    @Volatile private var budgetOverruns = 0L
     @Volatile private var hotEditorOwnerEpoch = 0L
     @Volatile private var hotRendererOwnerToken = 0L
     @Volatile private var hotPcmFormatEpoch = 0L
@@ -528,27 +529,33 @@ internal class NativeDspProcessor internal constructor(
 
     override fun speedVolumeCurrentGain(): Double {
         val handle = nativeHandle
-        if (handle <= 0L) return 1.0
+        if (handle <= 0L) return lastKnownSpeedGain()
         return try {
             bindings.speedVolumeCurrentGain(handle)
         } catch (_: Exception) {
-            1.0
+            lastKnownSpeedGain()
         } catch (_: LinkageError) {
-            1.0
+            lastKnownSpeedGain()
         }
     }
 
     override fun speedVolumeTargetGain(): Double {
         val handle = nativeHandle
-        if (handle <= 0L) return 1.0
+        if (handle <= 0L) return lastKnownSpeedGain()
         return try {
             bindings.speedVolumeTargetGain(handle)
         } catch (_: Exception) {
-            1.0
+            lastKnownSpeedGain()
         } catch (_: LinkageError) {
-            1.0
+            lastKnownSpeedGain()
         }
     }
+
+    private fun lastKnownSpeedGain(): Double =
+        lastSentSpeedVolume.linearGain.coerceIn(
+            DspSpeedCompensationConfig.MIN_LINEAR_GAIN,
+            1.0,
+        )
 
     private fun applySpeedVolume(handle: Long, config: DspSpeedCompensationConfig, immediate: Boolean): Boolean {
         val applied = try {
@@ -583,6 +590,7 @@ internal class NativeDspProcessor internal constructor(
         }
 
         val startNs = System.nanoTime()
+        var durationNs = 0L
         val status = try {
             try {
                 bindings.process(
@@ -604,7 +612,11 @@ internal class NativeDspProcessor internal constructor(
                 -1
             }
         } finally {
-            nativeProcessTiming.record(System.nanoTime() - startNs)
+            durationNs = System.nanoTime() - startNs
+            nativeProcessTiming.record(durationNs)
+            if (durationNs > frames.toLong() * 1_000_000_000L / format.sampleRate) {
+                budgetOverruns++
+            }
         }
         if (status != NATIVE_OK) {
             localNativeErrors++
@@ -854,6 +866,7 @@ internal class NativeDspProcessor internal constructor(
             )
         }
         return DspDiagnosticsSnapshot(
+            available = true,
             processedFrames = counters[0],
             processedBlocks = counters[1],
             nonFiniteInputSamples = counters[2],
@@ -867,6 +880,20 @@ internal class NativeDspProcessor internal constructor(
             outputPeakR = meterValues[5],
             outputRmsL = meterValues[6],
             outputRmsR = meterValues[7],
+            preLimiterPeakL = meterValues[8],
+            preLimiterPeakR = meterValues[9],
+            postLimiterPeakL = meterValues[10],
+            postLimiterPeakR = meterValues[11],
+            postSpeedPeakL = meterValues[12],
+            postSpeedPeakR = meterValues[13],
+            finalPeakL = meterValues[14],
+            finalPeakR = meterValues[15],
+            limiterReductionDb = meterValues[16],
+            clippingPreLimiter = counters[5],
+            clippingPostLimiter = counters[6],
+            clippingPostSpeed = counters[7],
+            clippingFinal = counters[8],
+            budgetOverruns = budgetOverruns,
             nativeProcessUs = nativeProcessTiming.snapshot(),
         )
     }
@@ -887,8 +914,8 @@ internal class NativeDspProcessor internal constructor(
         private const val NATIVE_OK = 0
         private const val NATIVE_QUEUE_FULL = 5
         private const val DSP_STATUS_STALE_UPDATE = 7
-        private const val DIAGNOSTIC_VALUE_COUNT = 8
-        private const val DIAGNOSTIC_COUNTER_COUNT = 5
+        private const val DIAGNOSTIC_VALUE_COUNT = 17
+        private const val DIAGNOSTIC_COUNTER_COUNT = 9
 
         private fun speedVolumeApplied(
             bindings: NativeDspBindings,

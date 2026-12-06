@@ -45,6 +45,36 @@ class SpeedCompensationControllerTest {
     )
 
     @Test
+    fun accelerationTrajectoryIsMonotonicAndConvergesWithoutOvershoot() {
+        val harness = newHarness()
+        harness.enableStandard()
+        harness.coast(ticks = 60)
+        assertEquals(4.0, harness.controller.state().attenuationDb, 0.02)
+        val attenuation = mutableListOf<Double>()
+        repeat(100) { index ->
+            val speed = (index * 2.0).coerceAtMost(100.0)
+            harness.controller.onFix(SpeedFix(speed, harness.now, SpeedFixSource.GPS))
+            harness.now += 200_000_000L
+            harness.controller.tick(harness.now)
+            attenuation += harness.controller.state().attenuationDb
+        }
+        repeat(50) {
+            harness.controller.onFix(SpeedFix(100.0, harness.now, SpeedFixSource.GPS))
+            harness.now += 200_000_000L
+            harness.controller.tick(harness.now)
+            attenuation += harness.controller.state().attenuationDb
+        }
+        val largestStep = attenuation.zipWithNext { previous, next -> kotlin.math.abs(next - previous) }.max()
+        assertTrue("200 ms ticks must stay continuous; largest step was $largestStep", largestStep < 0.31)
+        val firstRise = attenuation.zipWithNext().withIndex().firstOrNull { (_, pair) ->
+            pair.second > pair.first + 1e-9
+        }
+        assertTrue("attenuation must not rise while speed rises; first rise: $firstRise", firstRise == null)
+        assertTrue("the trajectory must not overshoot below the cruise target", attenuation.all { it >= 0.5 - 1e-6 })
+        assertEquals("must converge to the STANDARD 100 km/h target", 0.5, attenuation.last(), 0.02)
+        harness.controller.stop()
+    }
+    @Test
     fun disabledFeatureNeverLeavesNeutral() {
         val harness = newHarness()
         harness.drive(120.0, ticks = 20)

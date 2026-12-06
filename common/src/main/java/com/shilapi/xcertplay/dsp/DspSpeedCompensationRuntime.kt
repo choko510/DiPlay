@@ -64,6 +64,7 @@ internal class DspSpeedCompensationRuntime(
     private var lastPublishedAttenuationDb = Double.NaN
     private var publishSequence = 0L
     private var lastLocationActive: Boolean? = null
+    private var dspShutdownFade = false
     private val ticker = object : Runnable {
         override fun run() {
             forwardSourceStatus()
@@ -93,7 +94,7 @@ internal class DspSpeedCompensationRuntime(
 
     fun attachHost() {
         hostCount.incrementAndGet()
-        controller.setSuspended(false)
+        controller.setSuspended(dspShutdownFade)
         refresh()
     }
 
@@ -110,6 +111,28 @@ internal class DspSpeedCompensationRuntime(
     }
 
     fun onDspEnabledChanged() {
+        refresh()
+    }
+
+    /**
+     * Starts a bounded release toward unity before the DSP graph is bypassed. The graph must stay
+     * alive until this returns zero; otherwise the user hears the compensated level jump to the
+     * raw PCM level in one block.
+     */
+    fun beginDspShutdownFade(): Boolean {
+        if (controller.state().attenuationDb <= DSP_SHUTDOWN_FADE_EPSILON_DB) return false
+        dspShutdownFade = true
+        controller.setSuspended(true)
+        refresh()
+        return true
+    }
+
+    fun dspShutdownAttenuationDb(): Double = controller.state().attenuationDb
+
+    fun endDspShutdownFade() {
+        if (!dspShutdownFade) return
+        dspShutdownFade = false
+        controller.setSuspended(hostCount.get() == 0)
         refresh()
     }
 
@@ -290,5 +313,6 @@ internal class DspSpeedCompensationRuntime(
         const val TICK_INTERVAL_MS = 200L
         const val SOURCE_RETRY_INTERVAL_NANOS = 1_000_000_000L
         const val ATTENUATION_EPSILON_DB = 0.001
+        const val DSP_SHUTDOWN_FADE_EPSILON_DB = 0.01
     }
 }

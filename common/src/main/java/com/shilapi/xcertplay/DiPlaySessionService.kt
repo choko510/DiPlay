@@ -19,6 +19,12 @@ import com.shilapi.xcertplay.dsp.SpeedLocationPolicy
 import com.shilapi.xcertplay.host.R
 import com.shilapi.xcertplay.shared.AppLanguage
 
+internal data class SessionForegroundState(
+    val locationTypeRequested: Boolean,
+    val carPlayLocationActive: Boolean,
+    val speedLocationActive: Boolean,
+)
+
 /** Keeps an explicitly started connection alive when another car app is in the foreground. */
 class DiPlaySessionService : Service() {
     private var locationRequested = false
@@ -164,6 +170,14 @@ class DiPlaySessionService : Service() {
         @Volatile private var runningInstance: DiPlaySessionService? = null
         @Volatile private var carPlayLocationReportingExpected = false
 
+        internal fun foregroundState(): SessionForegroundState? = runningInstance?.let { service ->
+            SessionForegroundState(
+                locationTypeRequested = service.locationRequested,
+                carPlayLocationActive = service.carPlayLocationActive,
+                speedLocationActive = service.speedLocationActive,
+            )
+        }
+
         /** Must be called before startForegroundService() so the initial type matches iAP2 reporting. */
         fun setCarPlayLocationReporting(enabled: Boolean) {
             carPlayLocationReportingExpected = enabled
@@ -178,6 +192,15 @@ class DiPlaySessionService : Service() {
         fun syncCarPlayLocation(active: Boolean) {
             updateLocation { service ->
                 service.carPlayLocationActive = active && service.hasFineLocationPermission()
+            }
+        }
+
+        /** Re-evaluates the FGS location type after a runtime permission change. */
+        fun refreshLocation() {
+            updateLocation { service ->
+                service.carPlayLocationActive =
+                    carPlayLocationReportingExpected && service.hasFineLocationPermission()
+                service.speedLocationActive = SpeedLocationPolicy.canUse(service)
             }
         }
 

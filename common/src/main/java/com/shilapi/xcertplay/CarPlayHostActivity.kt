@@ -349,6 +349,8 @@ class CarPlayHostActivity : ComponentActivity() {
 
     private var connectionPanel: View? = null
     private var wifiRecoveryButton: View? = null
+    private var carPlayLocationProvider: AndroidCarPlayLocationProvider? = null
+    private var lastObservedFineLocationPermission: Boolean? = null
     private var reconnectAttempts = 0
     private lateinit var airPlayIdentity: AirPlayIdentity
 
@@ -429,10 +431,22 @@ class CarPlayHostActivity : ComponentActivity() {
             appendLog(if (granted) "Microphone permission granted" else "Microphone permission denied")
             requestStartupPrerequisites()
         }
+    private fun refreshLocationAccess() {
+        val granted = hasFineLocationPermission()
+        val changed = lastObservedFineLocationPermission != granted
+        lastObservedFineLocationPermission = granted
+        if (changed) {
+            carPlayLocationProvider?.onLocationPermissionChanged(granted)
+            DspProfileRuntime.peekInstance()?.speedCompensation?.onLocationPermissionResult()
+        }
+        DiPlaySessionService.refreshLocation()
+    }
+
     private val locationPermission =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
             awaitingLocationPermission = false
             locationPermissionAvailable = hasFineLocationPermission()
+            refreshLocationAccess()
             if (locationPermissionAvailable) {
                 appendLog("Location permission granted")
             } else if (locationReportingEnabled) {
@@ -463,6 +477,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private val speedLocationPermission =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             DspProfileRuntime.peekInstance()?.speedCompensation?.onLocationPermissionResult()
+            refreshLocationAccess()
         }
 
     private val imagePicker =
@@ -1415,6 +1430,7 @@ class CarPlayHostActivity : ComponentActivity() {
             carPlayNameInput?.takeIf { it.text.toString() != carPlayName }?.setText(carPlayName)
         }
         locationPermissionAvailable = hasFineLocationPermission()
+        refreshLocationAccess()
         if (locationReportingEnabled && !locationPermissionAvailable && !menuOpen) {
             requestLocationPermission()
         }
@@ -5050,8 +5066,9 @@ class CarPlayHostActivity : ComponentActivity() {
             if (config.locationReportingEnabled) {
                 AndroidCarPlayLocationProvider(this) { active ->
                     DiPlaySessionService.syncCarPlayLocation(active)
-                }
+                }.also { carPlayLocationProvider = it }
             } else {
+                carPlayLocationProvider = null
                 null
             }
         appendLog(

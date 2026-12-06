@@ -31,6 +31,7 @@ import com.shilapi.xcertplay.airplay.VideoRecoveryDispatchResult
 import com.shilapi.xcertplay.airplay.toHexString
 import com.shilapi.xcertplay.media.dsp.DspConfigProvider
 import com.shilapi.xcertplay.media.dsp.DspConfigSnapshot
+import com.shilapi.xcertplay.media.dsp.DspDiagnosticsSnapshot
 import com.shilapi.xcertplay.media.dsp.DspAudioFormat
 import com.shilapi.xcertplay.media.dsp.DspBufferSizing
 import com.shilapi.xcertplay.media.dsp.DspLiveUpdateController
@@ -1612,6 +1613,11 @@ internal class AudioRenderer(
     @Volatile private var latestSpeedCompensation = dspConfigProvider.speedCompensation()
     private var speedCompensationSubscription: Closeable? = null
     private var lastSpeedReportNanos = 0L
+    private val fallbackRamp = PcmFallbackRamp(format.channels)
+    @Volatile private var audioTrackRebuilds = 0L
+    @Volatile private var dspGraphRebuilds = 0L
+    @Volatile private var dspGraphInstalled = false
+    @Volatile private var underrunTotal = 0L
     @Volatile private var deferredDspGeneration: Long? = null
     @Volatile private var requestedDspGeneration = dspConfigGeneration
     private val reportsDspApplyStatus = classification.dspRole == DspStreamRole.MEDIA
@@ -1622,7 +1628,24 @@ internal class AudioRenderer(
             speedCompensationSubscription = dspConfigProvider.addSpeedCompensationListener { config ->
                 latestSpeedCompensation = config
             }
+            dspConfigProvider.registerAudioPathDiagnostics { audioPathDiagnostics() }
         }
+    }
+
+    private fun audioPathDiagnostics(): DspDiagnosticsSnapshot {
+        val pipeline = dspPipeline
+        val native = pipeline?.diagnostics()
+        return (native ?: DspDiagnosticsSnapshot()).copy(
+            available = pipeline != null,
+            audioPath = if (pipeline != null) "DSP" else "BYPASS",
+            ownerToken = audioOwnerEpoch,
+            dspEnabled = activeDspConfig.enabled,
+            speedEnabled = latestSpeedCompensation.active,
+            fallbackActive = pipeline == null && activeDspConfig.enabled,
+            audioTrackRebuilds = audioTrackRebuilds,
+            dspGraphRebuilds = dspGraphRebuilds,
+            underrunCount = underrunTotal,
+        )
     }
     private var pcm = ByteArray(DspBufferSizing.MAX_DECODER_PCM_BYTES)
     private var normalizedPcm = ByteArray(64 * 1024)
@@ -2035,6 +2058,7 @@ internal class AudioRenderer(
             effective.sampleRate,
             dspConfigProvider::reportPlaybackSampleRate,
         )
+        if (audioTrackGeneration > 0L) audioTrackRebuilds++
         audioTrackGeneration += 1L
         val trackDspFormat = DspAudioFormat(sampleRate, channels)
         completeLiveCrossfadeForTrackGeneration(trackDspFormat)
@@ -2716,6 +2740,8 @@ internal class AudioRenderer(
                 false
             } else {
                 dspPipeline = preparedPipeline
+                if (dspGraphInstalled) dspGraphRebuilds++
+                dspGraphInstalled = true
                 true
             }
         }
@@ -3393,8 +3419,20 @@ internal class AudioRenderer(
     ): Boolean {
         val outputLength = bypass.outputLength.takeIf { it > 0 } ?: bypass.renderPcm16()
         if (outputLength <= 0) return false
+        applyFallbackRamp(bypass.output, 0, outputLength)
         writePcm(bypass.output, 0, outputLength, sourceSample)
         return true
+    }
+
+    private fun startFallbackRamp(currentLinearGain: Double) {
+        val sampleRate = pendingDecoderPcmFormat?.sampleRate
+            ?: activeDecoderPcmFormat?.sampleRate
+            ?: format.sampleRate
+        fallbackRamp.start(currentLinearGain, sampleRate)
+    }
+
+    private fun applyFallbackRamp(data: ByteArray, offset: Int, length: Int) {
+        fallbackRamp.apply(data, offset, length)
     }
 
     private fun writeDecodedPcm(
@@ -3432,6 +3470,7 @@ internal class AudioRenderer(
                             return
                         }
                         val normalized = normalizePcm16(source, chunkOffset, chunkLength, decoderEncoding) ?: return
+                        applyFallbackRamp(normalized.bytes, normalized.offset, normalized.length)
                         writePcm(normalized.bytes, normalized.offset, normalized.length, chunkSourceSample)
                     }
                     framesConsumed += chunkFrames
@@ -3454,6 +3493,7 @@ internal class AudioRenderer(
             return
         }
         val normalized = normalizePcm16(source, offset, length, decoderEncoding) ?: return
+        applyFallbackRamp(normalized.bytes, normalized.offset, normalized.length)
         writePcm(normalized.bytes, normalized.offset, normalized.length, sourceSample)
     }
 
@@ -3997,6 +4037,7 @@ internal class AudioRenderer(
         }
         if (outputLength < 0) {
             val failedHotApply = takePendingHotApplyForPipeline(pipeline)
+            startFallbackRamp(pipeline.speedVolumeCurrentGain())
             if (dspPipeline === pipeline) {
                 latencyPreservingBypass?.activateSeatControlsForCurrentOutput()
                 dspPipeline = null
@@ -4014,6 +4055,7 @@ internal class AudioRenderer(
         }
         acknowledgeHotApply(pipeline)
         reportSpeedVolumeApplied(pipeline)
+        fallbackRamp.reset()
         if (outputLength > 0) writePcm(pipeline.output, 0, outputLength, sourceSample)
         return true
     }
@@ -4503,6 +4545,7 @@ internal class AudioRenderer(
             runCatching { current.underrunCount }.getOrDefault(statsLastUnderruns)
         } ?: statsLastUnderruns
         val underrunDelta = (underruns - statsLastUnderruns).coerceAtLeast(0)
+        if (underrunDelta > 0) underrunTotal += underrunDelta
         val lastRx = lastArrivalNs.get()
         val timestampAnchorAgeMs = timestampAnchor?.let { ((now - it.nanoTime).coerceAtLeast(0L)) / 1_000_000L } ?: -1L
         val dspTiming = dspPipeline?.diagnostics()?.let { diagnostics ->

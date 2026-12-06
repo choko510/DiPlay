@@ -1,6 +1,7 @@
 package com.shilapi.xcertplay
 
 import android.content.Context
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
@@ -39,8 +40,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -90,12 +93,15 @@ import com.shilapi.xcertplay.dsp.DspDynamicBassSettingsPane
 import com.shilapi.xcertplay.dsp.DspEqEditorPane
 import com.shilapi.xcertplay.dsp.DspModulePresetPane
 import com.shilapi.xcertplay.dsp.filterLabelResource
+import com.shilapi.xcertplay.diagnostics.SpeedDiagnosticRecorder
+import com.shilapi.xcertplay.diagnostics.SpeedDiagnosticSample
 import com.shilapi.xcertplay.host.R
 import com.shilapi.xcertplay.media.dsp.DspCompressorConfig
 import com.shilapi.xcertplay.media.dsp.DspAdvancedMsConfig
 import com.shilapi.xcertplay.media.dsp.DspCabinCorrectionConfig
 import com.shilapi.xcertplay.media.dsp.DspCabinCorrectionNotch
 import com.shilapi.xcertplay.media.dsp.DspCabinMeasurementParseResult
+import com.shilapi.xcertplay.media.dsp.DspDiagnosticsSnapshot
 import com.shilapi.xcertplay.media.dsp.DspHarmonicConfig
 import com.shilapi.xcertplay.media.dsp.DspHarmonicMode
 import com.shilapi.xcertplay.media.dsp.DspHarmonicQuality
@@ -114,10 +120,14 @@ import com.shilapi.xcertplay.media.dsp.DspRendererApplyPhase
 import com.shilapi.xcertplay.media.dsp.DspRendererApplyStatus
 import com.shilapi.xcertplay.media.dsp.DspRendererApplyWarning
 import com.shilapi.xcertplay.media.dsp.DspSpeedCompensationApplied
+import java.io.File
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal enum class EqBandEditorControl {
     FREQUENCY,
@@ -143,6 +153,7 @@ internal enum class DspPresentationMode {
 }
 
 private const val RENDERER_APPLY_STATUS_POLL_INTERVAL_MS = 500L
+private const val DIAGNOSTIC_RECORD_INTERVAL_MS = 1_000L
 
 internal enum class DspStudioTab(val labelRes: Int) {
     STUDIO(R.string.dsp_studio_tab_studio),
@@ -364,6 +375,54 @@ internal fun DspSettingsScreen(
     var speedSettings by remember(runtime) { mutableStateOf(runtime.speedCompensation.settings()) }
     var speedStatus by remember(runtime) { mutableStateOf(runtime.speedCompensation.status()) }
     var speedApplied by remember(runtime) { mutableStateOf<DspSpeedCompensationApplied?>(null) }
+    val diagnosticRecorder = remember(runtime) { SpeedDiagnosticRecorder() }
+    var diagnosticsRecording by remember(runtime) { mutableStateOf(false) }
+    var diagnosticSampleCount by remember(runtime) { mutableIntStateOf(0) }
+    var diagnosticEventCount by remember(runtime) { mutableIntStateOf(0) }
+    var audioDiagnostics by remember(runtime) { mutableStateOf<DspDiagnosticsSnapshot?>(null) }
+    var foregroundState by remember(runtime) { mutableStateOf<SessionForegroundState?>(null) }
+    val diagnosticsScope = rememberCoroutineScope()
+    val exportDoneFormat = stringResource(R.string.dsp_speed_diagnostics_export_done)
+    val exportFailedMessage = stringResource(R.string.dsp_speed_diagnostics_export_failed)
+    val exportDiagnostics: (Boolean) -> Unit = { json ->
+        val report = if (json) diagnosticRecorder.exportJson() else diagnosticRecorder.exportCsv()
+        val extension = if (json) "json" else "csv"
+        val mimeType = if (json) "application/json" else "text/csv"
+        diagnosticsScope.launch {
+            val displayName = "diplay-speed-diagnostics-${System.currentTimeMillis()}.$extension"
+            val destination = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        DiagnosticExportStore.saveToDownloads(
+                            context.contentResolver,
+                            displayName,
+                            report,
+                            mimeType,
+                        ).toString()
+                    } else {
+                        val directory = File(
+                            context.getExternalFilesDir(null) ?: context.filesDir,
+                            "diagnostics",
+                        )
+                        directory.mkdirs()
+                        File(directory, displayName).apply { writeText(report) }.absolutePath
+                    }
+                }.getOrNull()
+            }
+            Toast.makeText(
+                context,
+                if (destination != null) {
+                    String.format(Locale.getDefault(), exportDoneFormat, destination)
+                } else {
+                    exportFailedMessage
+                },
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+    DisposableEffect(diagnosticRecorder) {
+        onDispose { diagnosticRecorder.stop() }
+    }
     SideEffect {
         if (!studioOperationPending) {
             val candidate = studioSession.preview.copy(
@@ -400,12 +459,131 @@ internal fun DspSettingsScreen(
         // The manual test speed is a diagnostic of this screen; never let it outlive the view.
         if (!isVisible) runtime.speedCompensation.setTestSpeed(null)
         if (isVisible) {
+            var lastDiagnosticRecordAt = 0L
+            var previousClipping: Long? = null
+            var previousNativeErrors: Long? = null
+            var previousBudgetOverruns: Long? = null
+            var previousUnderruns: Long? = null
+            var previousTrackRebuilds: Long? = null
+            var previousGraphRebuilds: Long? = null
+            var previousFixValid: Boolean? = null
             while (true) {
                 rendererApplyStatus = runtime.configProvider.rendererApplyStatus()
                 volumeReading = runtime.studioVolumeReading()
                 playbackSampleRateHz = runtime.activePlaybackSampleRateHz()
                 speedStatus = runtime.speedCompensation.status()
                 speedApplied = runtime.configProvider.speedCompensationApplied()
+                audioDiagnostics = runtime.configProvider.audioPathDiagnostics()
+                foregroundState = DiPlaySessionService.foregroundState()
+                val now = SystemClock.elapsedRealtime()
+                if (diagnosticsRecording && now - lastDiagnosticRecordAt >= DIAGNOSTIC_RECORD_INTERVAL_MS) {
+                    lastDiagnosticRecordAt = now
+                    val diagnostic = audioDiagnostics
+                    val speed = speedStatus.state
+                    val applied = speedApplied
+                    val available = diagnostic?.available == true
+                    val clippingTotal = diagnostic?.takeIf { available }?.let {
+                        it.clippingPreLimiter + it.clippingPostLimiter +
+                            it.clippingPostSpeed + it.clippingFinal
+                    }
+                    val fixValid = !speed.stale && !speed.sourceBlocked && speed.speedKmh != null
+                    if (previousFixValid != null && previousFixValid != fixValid) {
+                        diagnosticRecorder.event(
+                            now,
+                            if (fixValid) "GPS_FIX_RESTORED" else "GPS_FIX_LOST",
+                            "gps=${speed.gpsState}",
+                        )
+                    }
+                    if (previousClipping != null && clippingTotal != null &&
+                        clippingTotal > previousClipping
+                    ) {
+                        diagnosticRecorder.event(now, "CLIPPING", "total=$clippingTotal")
+                    }
+                    if (previousNativeErrors != null && diagnostic != null &&
+                        diagnostic.nativeErrorCount > previousNativeErrors
+                    ) {
+                        diagnosticRecorder.event(now, "NATIVE_ERROR", "count=${diagnostic.nativeErrorCount}")
+                    }
+                    if (previousBudgetOverruns != null && diagnostic != null &&
+                        diagnostic.budgetOverruns > previousBudgetOverruns
+                    ) {
+                        diagnosticRecorder.event(now, "BUDGET_OVERRUN", "count=${diagnostic.budgetOverruns}")
+                    }
+                    val underrunCount = diagnostic?.underrunCount
+                    if (previousUnderruns != null && underrunCount != null &&
+                        underrunCount > previousUnderruns
+                    ) {
+                        diagnosticRecorder.event(now, "UNDERRUN", "count=$underrunCount")
+                    }
+                    val trackRebuilds = diagnostic?.audioTrackRebuilds
+                    if (previousTrackRebuilds != null && trackRebuilds != null &&
+                        trackRebuilds > previousTrackRebuilds
+                    ) {
+                        diagnosticRecorder.event(
+                            now,
+                            "AUDIO_TRACK_REBUILD",
+                            "count=$trackRebuilds",
+                        )
+                    }
+                    val graphRebuilds = diagnostic?.dspGraphRebuilds
+                    if (previousGraphRebuilds != null && graphRebuilds != null &&
+                        graphRebuilds > previousGraphRebuilds
+                    ) {
+                        diagnosticRecorder.event(now, "DSP_GRAPH_REBUILD", "count=$graphRebuilds")
+                    }
+                    previousClipping = clippingTotal
+                    previousNativeErrors = diagnostic?.nativeErrorCount
+                    previousBudgetOverruns = diagnostic?.budgetOverruns
+                    previousUnderruns = diagnostic?.underrunCount
+                    previousTrackRebuilds = diagnostic?.audioTrackRebuilds
+                    previousGraphRebuilds = diagnostic?.dspGraphRebuilds
+                    previousFixValid = fixValid
+                    diagnosticRecorder.record(
+                        SpeedDiagnosticSample(
+                            elapsedMillis = now,
+                            wallClockMillis = System.currentTimeMillis(),
+                            rawSpeedKmh = speed.rawSpeedKmh,
+                            filteredSpeedKmh = speed.speedKmh,
+                            fixAgeSeconds = speed.fixAgeSeconds,
+                            speedAccuracyMps = speed.speedAccuracyMetersPerSecond,
+                            fixValid = fixValid,
+                            targetAttenuationDb = applied?.targetAttenuationDb ?: speed.targetAttenuationDb,
+                            appliedAttenuationDb = applied?.currentAttenuationDb,
+                            nativeLinearGain = applied?.currentLinearGain,
+                            inputPeak = diagnostic?.takeIf { available }?.let { maxOf(it.inputPeakL, it.inputPeakR) },
+                            preLimiterPeak = diagnostic?.takeIf { available }?.let {
+                                maxOf(it.preLimiterPeakL, it.preLimiterPeakR)
+                            },
+                            postLimiterPeak = diagnostic?.takeIf { available }?.let {
+                                maxOf(it.postLimiterPeakL, it.postLimiterPeakR)
+                            },
+                            postSpeedPeak = diagnostic?.takeIf { available }?.let {
+                                maxOf(it.postSpeedPeakL, it.postSpeedPeakR)
+                            },
+                            finalPeak = diagnostic?.takeIf { available }?.let {
+                                maxOf(it.finalPeakL, it.finalPeakR)
+                            },
+                            limiterReductionDb = diagnostic?.takeIf { available }?.limiterReductionDb,
+                            clippingPreLimiter = diagnostic?.takeIf { available }?.clippingPreLimiter,
+                            clippingPostLimiter = diagnostic?.takeIf { available }?.clippingPostLimiter,
+                            clippingPostSpeed = diagnostic?.takeIf { available }?.clippingPostSpeed,
+                            clippingFinal = diagnostic?.takeIf { available }?.clippingFinal,
+                            budgetOverruns = diagnostic?.takeIf { available }?.budgetOverruns,
+                            nativeErrors = diagnostic?.takeIf { available }?.nativeErrorCount,
+                            audioTrackRebuilds = diagnostic?.takeIf { available }?.audioTrackRebuilds,
+                            dspGraphRebuilds = diagnostic?.takeIf { available }?.dspGraphRebuilds,
+                            underruns = diagnostic?.takeIf { available }?.underrunCount,
+                            processingAverageUs = diagnostic?.nativeProcessUs?.takeIf { it.sampleCount > 0 }?.averageUs,
+                            processingP95Us = diagnostic?.nativeProcessUs?.takeIf { it.sampleCount > 0 }?.p95Us,
+                            audioPath = diagnostic?.audioPath,
+                            dspEnabled = diagnostic?.dspEnabled,
+                            speedEnabled = diagnostic?.speedEnabled,
+                            ownerToken = diagnostic?.ownerToken,
+                        ),
+                    )
+                    diagnosticSampleCount = diagnosticRecorder.sampleCount()
+                    diagnosticEventCount = diagnosticRecorder.eventCount()
+                }
                 delay(RENDERER_APPLY_STATUS_POLL_INTERVAL_MS)
             }
         }
@@ -1178,6 +1356,12 @@ internal fun DspSettingsScreen(
                             status = speedStatus,
                             dspMasterEnabled = dspEnabled,
                             applied = speedApplied,
+                            diagnostics = audioDiagnostics,
+                            recording = diagnosticsRecording,
+                            recordedSamples = diagnosticSampleCount,
+                            recordedEvents = diagnosticEventCount,
+                            locationConsumerCount = speedStatus.sourceStatus.locationConsumerCount,
+                            foregroundState = foregroundState,
                         ),
                         enabled = !operationPending,
                         onSettingsChange = { updated ->
@@ -1193,6 +1377,17 @@ internal fun DspSettingsScreen(
                         },
                         onTestSpeedChange = { speed -> runtime.speedCompensation.setTestSpeed(speed) },
                         onRequestLocationPermission = onRequestLocationPermission,
+                        onRecordingChange = { start ->
+                            if (start) {
+                                diagnosticRecorder.start(SystemClock.elapsedRealtime())
+                                diagnosticSampleCount = 0
+                                diagnosticEventCount = 0
+                            } else {
+                                diagnosticRecorder.stop()
+                            }
+                            diagnosticsRecording = start
+                        },
+                        onExportDiagnostics = exportDiagnostics,
                     )
                 }
             }

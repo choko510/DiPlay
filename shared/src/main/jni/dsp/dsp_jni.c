@@ -1202,8 +1202,8 @@ Java_com_shilapi_xcertplay_media_dsp_NativeDspJni_nativeGetDiagnostics(
     if (!acquire_engine(handle, &lease)) {
         return DSP_STATUS_INVALID_HANDLE;
     }
-    if (values == NULL || counters == NULL || (*env)->GetArrayLength(env, values) < 8 ||
-        (*env)->GetArrayLength(env, counters) < 5) {
+    if (values == NULL || counters == NULL || (*env)->GetArrayLength(env, values) < 17 ||
+        (*env)->GetArrayLength(env, counters) < 9) {
         release_engine(&lease);
         return DSP_STATUS_INVALID_ARGUMENT;
     }
@@ -1214,7 +1214,7 @@ Java_com_shilapi_xcertplay_media_dsp_NativeDspJni_nativeGetDiagnostics(
         release_engine(&lease);
         return (jint)status;
     }
-    const jdouble metrics[8] = {
+    const jdouble metrics[17] = {
         snapshot.input_peak[0],
         snapshot.input_peak[1],
         snapshot.input_rms[0],
@@ -1223,16 +1223,29 @@ Java_com_shilapi_xcertplay_media_dsp_NativeDspJni_nativeGetDiagnostics(
         snapshot.output_peak[1],
         snapshot.output_rms[0],
         snapshot.output_rms[1],
+        snapshot.pre_limiter_peak[0],
+        snapshot.pre_limiter_peak[1],
+        snapshot.post_limiter_peak[0],
+        snapshot.post_limiter_peak[1],
+        snapshot.post_speed_peak[0],
+        snapshot.post_speed_peak[1],
+        snapshot.final_peak[0],
+        snapshot.final_peak[1],
+        snapshot.limiter_reduction_db,
     };
-    const jlong counts[5] = {
+    const jlong counts[9] = {
         (jlong)snapshot.processed_frames,
         (jlong)snapshot.processed_blocks,
         (jlong)snapshot.non_finite_input_samples,
         (jlong)snapshot.non_finite_output_samples,
         (jlong)snapshot.native_error_count,
+        (jlong)snapshot.clipping_pre_limiter,
+        (jlong)snapshot.clipping_post_limiter,
+        (jlong)snapshot.clipping_post_speed,
+        (jlong)snapshot.clipping_final,
     };
-    (*env)->SetDoubleArrayRegion(env, values, 0, 8, metrics);
-    (*env)->SetLongArrayRegion(env, counters, 0, 5, counts);
+    (*env)->SetDoubleArrayRegion(env, values, 0, 17, metrics);
+    (*env)->SetLongArrayRegion(env, counters, 0, 9, counts);
     release_engine(&lease);
     return DSP_STATUS_OK;
 }

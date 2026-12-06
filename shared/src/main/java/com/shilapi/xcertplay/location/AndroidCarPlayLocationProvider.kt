@@ -1,7 +1,9 @@
 package com.shilapi.xcertplay.location
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
 import android.os.Build
@@ -36,13 +38,59 @@ class AndroidCarPlayLocationProvider(
     private val latestFixes = ConcurrentHashMap<String, Location>()
     private val consumer = object : AndroidLocationConsumer {
         override fun onLocation(provider: String, location: Location) {
-            if (provider in preferredProviders) latestFixes[provider] = location
+            if (provider !in preferredProviders || !hasFineLocationPermission()) return
+            var announceFresh = false
+            synchronized(stateLock) {
+                if (awaitingFreshFix) {
+                    awaitingFreshFix = false
+                    announceFresh = true
+                }
+            }
+            latestFixes[provider] = location
+            if (announceFresh) setTrackingReported(true)
         }
 
         override fun onProviderState(provider: String, enabled: Boolean) = Unit
     }
 
     private var subscription: AndroidLocationHub.Subscription? = null
+    private var awaitingFreshFix = false
+    private var reportedTracking = false
+
+    private fun hasFineLocationPermission(): Boolean =
+        applicationContext.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Applies an explicit permission change without tearing down the iAP2 location provider.
+     * A grant discards every pre-revocation fix and waits for one delivered after the grant.
+     */
+    fun onLocationPermissionChanged(granted: Boolean) {
+        synchronized(stateLock) {
+            latestFixes.clear()
+            if (!granted) {
+                awaitingFreshFix = false
+            } else {
+                // CarPlay must not receive a cached fix from before the permission was revoked.
+                awaitingFreshFix = subscription != null
+            }
+        }
+        if (!granted) {
+            setTrackingReported(false)
+            return
+        }
+        hub.retryAfterPermissionChange()
+    }
+
+    private fun setTrackingReported(active: Boolean) {
+        val changed = synchronized(stateLock) {
+            if (reportedTracking == active) false else {
+                reportedTracking = active
+                true
+            }
+        }
+        if (changed) onLocationTrackingChanged(active)
+    }
 
     @SuppressLint("MissingPermission")
     override fun start(): Boolean {
@@ -51,7 +99,7 @@ class AndroidCarPlayLocationProvider(
             if (subscription != null) {
                 true
             } else {
-                seedLastKnownLocations()
+                if (hasFineLocationPermission()) seedLastKnownLocations()
                 subscription = hub.subscribe(
                     AndroidLocationRequest(
                         providers = preferredProviders.toSet(),
@@ -64,12 +112,12 @@ class AndroidCarPlayLocationProvider(
                 if (!active) {
                     Log.w(TAG, "No Android location provider could be started")
                 } else {
-                    notifyStarted = true
+                    notifyStarted = hasFineLocationPermission()
                 }
                 active
             }
         }
-        if (notifyStarted) onLocationTrackingChanged(true)
+        if (notifyStarted) setTrackingReported(true)
         return started
     }
 
@@ -99,11 +147,13 @@ class AndroidCarPlayLocationProvider(
         val current = synchronized(stateLock) {
             val active = subscription
             subscription = null
+            awaitingFreshFix = false
+            latestFixes.clear()
             active
         }
         if (current != null) {
             current.close()
-            onLocationTrackingChanged(false)
+            setTrackingReported(false)
         }
     }
 
@@ -128,6 +178,12 @@ class AndroidCarPlayLocationProvider(
     }
 
     private fun latestFix(): Location? {
+        if (!hasFineLocationPermission()) {
+            latestFixes.clear()
+            return null
+        }
+        val pendingFreshFix = synchronized(stateLock) { awaitingFreshFix }
+        if (pendingFreshFix) return null
         val now = System.currentTimeMillis()
         return preferredProviders.asSequence()
             .mapNotNull(latestFixes::get)

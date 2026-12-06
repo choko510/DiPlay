@@ -34,6 +34,15 @@ typedef struct {
     double input_rms[2];
     double output_peak[2];
     double output_rms[2];
+    double pre_limiter_peak[2];
+    double post_limiter_peak[2];
+    double post_speed_peak[2];
+    double final_peak[2];
+    double limiter_reduction_db;
+    uint64_t clipping_pre_limiter;
+    uint64_t clipping_post_limiter;
+    uint64_t clipping_post_speed;
+    uint64_t clipping_final;
     uint64_t processed_frames;
     uint64_t processed_blocks;
     uint64_t non_finite_input_samples;

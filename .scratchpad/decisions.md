@@ -32,7 +32,12 @@
 - **HOT更新：** bounded queue、世代とowner fenceを利用し、queue generationをslot indexより先にpublish。UI/ファイル保存・大きなgraph構築や解放を音声処理経路に置かない。
 - **ゲイン安全性：** 保護attenuationは即時、返還は関連モジュールgainの収束後に20ms ramp。判定にはキャンセル前のrequested dBではなく**現在の有効linear gain**を使い、最終サンプルを正確なtargetへ。ACKは実際に収束した後。待機中の旧rampもowner/format/generationで止める。
 - **性能：** エミュレーターのwall p99・thread CPU p99を区別し、Debug/Release最適化差や競合実行時の尾部を明示。p99閾値を安易に緩めず、TS10/K706のCPU/遅延/熱/音質は別途確認。
-- **車速連動音量：** 速度はプロファイルの世代・HOTキュー・graph再構築・AudioTrack再生成に含めない独立control channelとする。既存リミッター後段にL/R共通の単一スカラー（減衰0〜6dB、gain≤1）だけを適用し、EQ・Dynamic Bass・Smart Loudness・compressor・limiter・time alignment・手動音量を変更しない。停車時に最大減衰、速度上昇で減衰を解除する。GPS喪失は短時間だけ現在の減衰を保持し、fixが戻らなければunityではなく停車時減衰へ滑らかに戻す（異常で音量を上げない）。機能の明示OFFやhost離脱はunityへ緩やかに解放し、DSP OFFはbypass切替のため別経路の安全確認対象とする。復帰には新しいGPS Fixを要求し、旧速度を再生しない。MEDIA以外へ適用しない。worst-case PREAMP予約は持たず、Auto Headroomの設定は変更しない。
+- **車速連動音量：** 速度はプロファイルの世代・HOTキュー・graph再構築・AudioTrack再生成に含めない独立control channelとする。既存リミッター後段にL/R共通の単一スカラー（減衰0〜6dB、gain≤1）だけを適用し、EQ・Dynamic Bass・Smart Loudness・compressor・limiter・time alignment・手動音量を変更しない。停車時に最大減衰、速度上昇で減衰を解除する。GPS喪失は短時間だけ現在の減衰を保持し、fixが戻らなければunityではなく停車時減衰へ滑らかに戻す（異常で音量を上げない）。機能の明示OFFやhost離脱はunityへ緩やかに解放する。DSP master OFFは車速減衰のフェード完了後にbypassへ遷移し、非収束時はDSPを維持して跳ねを出さない。DSP処理失敗時は旧PCM経路へ0.6dB/sのallocation-free rampで戻す。復帰には新しいGPS Fixを要求し、旧速度を再生しない。MEDIA以外へ適用しない。worst-case PREAMP予約は持たず、Auto Headroomの設定は変更しない。
+
+## 測位共有と診断
+
+- **位置共有：** 車速とCarPlay iAP2はプロセス内の単一LocationManager購読をref-countで共有し、重複consumerを作らない。権限取消は即時に安全停止し、再付与は取消前fixを破棄して新しいfixを待って再購読する。権限を高頻度pollingしない。
+- **診断：** 音声・座標・経路・PIIを記録しない。記録は明示操作の既定OFF・固定リング・上限付き。音声threadにfile I/O・allocation・JSON生成・blocking lockを置かず、未対応値は0ではなく「-」/nullで表す。
 
 ## DSP Studioの状態管理
 

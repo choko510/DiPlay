@@ -10,6 +10,23 @@
 
 _Static_assert(ATOMIC_LLONG_LOCK_FREE == 2, "PEQ input history requires lock-free 64-bit atomics");
 
+static void record_stage_metrics(
+    float left,
+    float right,
+    int channels,
+    float peaks[2],
+    uint32_t *clipped_samples) {
+    if (peaks == NULL) return;
+    const float left_abs = fabsf(left);
+    const float right_abs = channels == 2 ? fabsf(right) : 0.0f;
+    if (left_abs > peaks[0]) peaks[0] = left_abs;
+    if (right_abs > peaks[1]) peaks[1] = right_abs;
+    if (clipped_samples != NULL) {
+        if (left_abs > 1.0f) (*clipped_samples)++;
+        if (channels == 2 && right_abs > 1.0f) (*clipped_samples)++;
+    }
+}
+
 static unsigned long long pack_float_samples(float left, float right) {
     uint32_t left_bits;
     uint32_t right_bits;
@@ -590,9 +607,27 @@ void dsp_graph_process(
     size_t channels,
     uint64_t *non_finite_input,
     uint64_t *non_finite_output) {
+    dsp_graph_process_with_metrics(
+        graph, input, output, frames, channels, non_finite_input, non_finite_output, NULL);
+}
+
+void dsp_graph_process_with_metrics(
+    dsp_graph *graph,
+    const float *input,
+    float *output,
+    size_t frames,
+    size_t channels,
+    uint64_t *non_finite_input,
+    uint64_t *non_finite_output,
+    dsp_graph_block_metrics *metrics) {
     if (graph == NULL || input == NULL || output == NULL || channels < 1 || channels > 2) {
         return;
     }
+    if (metrics != NULL) {
+        memset(metrics, 0, sizeof(*metrics));
+        metrics->limiter_reduction_db = 0.0f;
+    }
+    float limiter_min_gain = 1.0f;
 
     dsp_meter_reset(&graph->input_meter);
     dsp_meter_reset(&graph->output_meter);
@@ -692,10 +727,28 @@ void dsp_graph_process(
         dsp_spatial_process_stereo(&graph->spatial, &output_left, &output_right, (int)channels);
         dsp_harmonic_process_frame(&graph->harmonic, &output_left, &output_right, (int)channels);
         dsp_convolver_process_frame(&graph->convolver, &output_left, &output_right, (int)channels);
+        if (metrics != NULL) {
+            record_stage_metrics(
+                output_left, output_right, (int)channels, metrics->pre_limiter_peak,
+                &metrics->clipping_pre_limiter);
+        }
         dsp_dynamics_process_limiter_frame(&graph->dynamics, &output_left, &output_right, (int)channels);
+        if (metrics != NULL) {
+            if (graph->dynamics.limiter_gain < limiter_min_gain) {
+                limiter_min_gain = graph->dynamics.limiter_gain;
+            }
+            record_stage_metrics(
+                output_left, output_right, (int)channels, metrics->post_limiter_peak,
+                &metrics->clipping_post_limiter);
+        }
         // Speed volume is a scalar cap after the limiter. It is never part of the user EQ or
         // dynamics and cannot ask the limiter for more gain.
         dsp_speed_comp_process_frame(&graph->speed_comp, &output_left, &output_right, (int)channels);
+        if (metrics != NULL) {
+            record_stage_metrics(
+                output_left, output_right, (int)channels, metrics->post_speed_peak,
+                &metrics->clipping_post_speed);
+        }
         if (!isfinite(output_left)) {
             output_left = 0.0f;
             if (non_finite_output != NULL) {
@@ -707,6 +760,11 @@ void dsp_graph_process(
             if (non_finite_output != NULL) {
                 (*non_finite_output)++;
             }
+        }
+        if (metrics != NULL) {
+            record_stage_metrics(
+                output_left, output_right, (int)channels, metrics->final_peak,
+                &metrics->clipping_final);
         }
         output[offset] = output_left;
         if (channels == 2) {
@@ -728,6 +786,9 @@ void dsp_graph_process(
     dsp_multiband_flush_denormals(&graph->multiband);
     dsp_dynamic_eq_flush_denormals(&graph->dynamic_eq);
     dsp_convolver_flush_denormals(&graph->convolver);
+    if (metrics != NULL && limiter_min_gain > 0.0f && limiter_min_gain < 1.0f) {
+        metrics->limiter_reduction_db = -20.0f * log10f(limiter_min_gain);
+    }
     dsp_macro_flush_denormals(&graph->macro);
     dsp_smart_loudness_flush_denormals(&graph->smart_loudness);
     dsp_dynamic_bass_flush_denormals(&graph->dynamic_bass);

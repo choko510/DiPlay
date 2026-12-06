@@ -26,7 +26,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import com.shilapi.xcertplay.SessionForegroundState
 import com.shilapi.xcertplay.host.R
+import com.shilapi.xcertplay.media.dsp.DspDiagnosticsSnapshot
 import com.shilapi.xcertplay.media.dsp.DspSpeedCompensationApplied
 import com.shilapi.xcertplay.speed.SpeedCompensationPreset
 import com.shilapi.xcertplay.speed.SpeedCompensationSettings
@@ -40,6 +42,12 @@ internal data class DspSpeedCompensationPaneState(
     val status: DspSpeedCompensationStatus,
     val dspMasterEnabled: Boolean,
     val applied: DspSpeedCompensationApplied? = null,
+    val diagnostics: DspDiagnosticsSnapshot? = null,
+    val recording: Boolean = false,
+    val recordedSamples: Int = 0,
+    val recordedEvents: Int = 0,
+    val locationConsumerCount: Int? = null,
+    val foregroundState: SessionForegroundState? = null,
 )
 
 /**
@@ -59,6 +67,8 @@ internal fun DspSpeedCompensationPane(
     onReset: () -> Unit,
     onTestSpeedChange: (Double?) -> Unit,
     onRequestLocationPermission: () -> Unit,
+    onRecordingChange: (Boolean) -> Unit,
+    onExportDiagnostics: (json: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val speedState = state.status.state
@@ -241,6 +251,166 @@ internal fun DspSpeedCompensationPane(
             )
         }
 
+        Text(stringResource(R.string.dsp_speed_diagnostics_title), style = MaterialTheme.typography.titleSmall)
+        val diagnostics = state.diagnostics
+        if (diagnostics == null) {
+            Text(stringResource(R.string.dsp_speed_diagnostics_unavailable, "-"), style = MaterialTheme.typography.bodySmall)
+        } else {
+            Text(
+                stringResource(
+                    R.string.dsp_speed_diagnostics_path,
+                    diagnostics.audioPath ?: "-",
+                    diagnostics.ownerToken?.toString() ?: "-",
+                    diagnostics.dspEnabled?.toString() ?: "-",
+                    diagnostics.speedEnabled?.toString() ?: "-",
+                    diagnostics.fallbackActive?.toString() ?: "-",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (!diagnostics.available) {
+                Text(
+                    stringResource(R.string.dsp_speed_diagnostics_unavailable, diagnostics.audioPath ?: "-"),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else if (diagnostics.processedFrames <= 0L) {
+                Text(
+                    stringResource(R.string.dsp_speed_diagnostics_no_audio),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                Text(
+                    stringResource(
+                        R.string.dsp_speed_diagnostics_input,
+                        formatPeak(diagnostics.inputPeakL),
+                        formatPeak(diagnostics.inputPeakR),
+                        formatPeak(diagnostics.inputRmsL),
+                        formatPeak(diagnostics.inputRmsR),
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    stringResource(
+                        R.string.dsp_speed_diagnostics_limiter,
+                        formatPeak(diagnostics.preLimiterPeakL),
+                        formatPeak(diagnostics.preLimiterPeakR),
+                        formatPeak(diagnostics.postLimiterPeakL),
+                        formatPeak(diagnostics.postLimiterPeakR),
+                        formatDecimal(diagnostics.limiterReductionDb),
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    stringResource(
+                        R.string.dsp_speed_diagnostics_speed,
+                        formatPeak(diagnostics.postSpeedPeakL),
+                        formatPeak(diagnostics.postSpeedPeakR),
+                        formatPeak(diagnostics.finalPeakL),
+                        formatPeak(diagnostics.finalPeakR),
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    stringResource(
+                        R.string.dsp_speed_diagnostics_clipping,
+                        diagnostics.clippingPreLimiter.toString(),
+                        diagnostics.clippingPostLimiter.toString(),
+                        diagnostics.clippingPostSpeed.toString(),
+                        diagnostics.clippingFinal.toString(),
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                val timing = diagnostics.nativeProcessUs
+                val timingAvailable = timing.sampleCount > 0L
+                Text(
+                    stringResource(
+                        R.string.dsp_speed_diagnostics_processing,
+                        if (timingAvailable) formatDecimal(timing.averageUs) else "-",
+                        if (timingAvailable) timing.p95Us.toString() else "-",
+                        if (timingAvailable) timing.maxUs.toString() else "-",
+                        if (timingAvailable) diagnostics.budgetOverruns.toString() else "-",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Text(
+                stringResource(
+                    R.string.dsp_speed_diagnostics_health,
+                    diagnostics.audioTrackRebuilds?.toString() ?: "-",
+                    diagnostics.dspGraphRebuilds?.toString() ?: "-",
+                    diagnostics.underrunCount?.toString() ?: "-",
+                    if (diagnostics.available) diagnostics.nativeErrorCount.toString() else "-",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Text(
+            stringResource(
+                R.string.dsp_speed_diagnostics_fix,
+                speedState.rawSpeedKmh?.let(::formatDecimal) ?: "-",
+                speedState.speedKmh?.let(::formatDecimal) ?: "-",
+                speedState.fixAgeSeconds?.let(::formatDecimal) ?: "-",
+                speedState.speedAccuracyMetersPerSecond?.let(::formatDecimal) ?: "-",
+                (!speedState.stale && !speedState.sourceBlocked && speedState.speedKmh != null).toString(),
+            ),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            stringResource(
+                R.string.dsp_speed_diagnostics_location_consumers,
+                state.locationConsumerCount?.toString() ?: "-",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        val foreground = state.foregroundState
+        Text(
+            if (foreground != null) {
+                stringResource(
+                    R.string.dsp_speed_diagnostics_foreground,
+                    stringResource(R.string.dsp_speed_diagnostics_foreground_running),
+                    foreground.locationTypeRequested.toString(),
+                    foreground.speedLocationActive.toString(),
+                    foreground.carPlayLocationActive.toString(),
+                )
+            } else {
+                stringResource(
+                    R.string.dsp_speed_diagnostics_foreground,
+                    stringResource(R.string.dsp_speed_diagnostics_foreground_stopped),
+                    "-",
+                    "-",
+                    "-",
+                )
+            },
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            stringResource(
+                R.string.dsp_speed_diagnostics_recording,
+                stringResource(
+                    if (state.recording) R.string.dsp_speed_diagnostics_recording_on
+                    else R.string.dsp_speed_diagnostics_recording_off,
+                ),
+                state.recordedSamples.toString(),
+                state.recordedEvents.toString(),
+            ),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            OutlinedButton(onClick = { onRecordingChange(!state.recording) }) {
+                Text(
+                    stringResource(
+                        if (state.recording) R.string.dsp_speed_diagnostics_record_stop
+                        else R.string.dsp_speed_diagnostics_record_start,
+                    ),
+                )
+            }
+            OutlinedButton(onClick = { onExportDiagnostics(false) }, enabled = state.recordedSamples > 0) {
+                Text(stringResource(R.string.dsp_speed_diagnostics_export))
+            }
+            OutlinedButton(onClick = { onExportDiagnostics(true) }, enabled = state.recordedSamples > 0) {
+                Text(stringResource(R.string.dsp_speed_diagnostics_export_json))
+            }
+        }
+
         TextButton(onClick = onReset, enabled = enabled) {
             Text(stringResource(R.string.dsp_speed_reset))
         }
@@ -315,6 +485,7 @@ internal fun requestedSpeedReleaseDb(
 
 private fun formatDecimal(value: Double): String = String.format(Locale.ROOT, "%.1f", value)
 private fun formatLinearGain(value: Double): String = String.format(Locale.ROOT, "%.3f", value)
+private fun formatPeak(value: Double): String = String.format(Locale.ROOT, "%.4f", value)
 
 private fun formatSpeed(value: Double): String = if (value == value.toLong().toDouble()) {
     value.toLong().toString()

@@ -55,6 +55,10 @@ fun interface DspConfigProvider {
 
     fun activePlaybackSampleRateHz(): Int? = null
 
+    fun registerAudioPathDiagnostics(source: () -> DspDiagnosticsSnapshot?) = Unit
+
+    fun audioPathDiagnostics(): DspDiagnosticsSnapshot? = null
+
     fun reportPlaybackSampleRate(owner: Any, sampleRateHz: Int?) = Unit
 
     fun rendererApplyStatus(): DspRendererApplyStatus? = null

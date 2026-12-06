@@ -38,6 +38,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
@@ -1014,6 +1015,176 @@ class CarPlayHostActivityReconnectTest {
             ownerField.set(CarPlayBackgroundSession, previousOwner)
             CarPlayBackgroundSession.active = previousActive
         }
+    }
+
+    @Test
+    fun staleShowAndOpenIntentsDoNotChangeTheCurrentDisplayRequest() {
+        val bootstrapReady = field(DiPlayBootstrap, "ready")
+        val wasBootstrapReady = bootstrapReady.getBoolean(DiPlayBootstrap)
+        bootstrapReady.setBoolean(DiPlayBootstrap, true)
+        val activity = Robolectric.buildActivity(CarPlayHostActivity::class.java).create().get()
+        val previousOwner = field(CarPlayBackgroundSession, "owner").get(CarPlayBackgroundSession)
+        try {
+            DiPlayPreferences.saveAutoConnect(activity, true)
+            setFakeSession(activity)
+            AutoDisplayDispatcher.showExistingSession(activity, "current")
+            val currentGeneration = requireNotNull(AutoDisplayDispatcher.generationForTests())
+            clearStartedActivities(activity)
+
+            dispatchOnNewIntent(
+                activity,
+                CarPlayHostActions.createInternalIntent(
+                    activity,
+                    CarPlayHostActions.SHOW_CARPLAY,
+                    displayGeneration = currentGeneration + 1,
+                ),
+            )
+            assertEquals(currentGeneration, AutoDisplayDispatcher.generationForTests())
+            assertNull(field(activity, "autoDisplayGeneration").get(activity))
+
+            dispatchOnNewIntent(
+                activity,
+                CarPlayHostActions.createInternalIntent(
+                    activity,
+                    CarPlayHostActions.OPEN_CARPLAY,
+                    autoConnectGeneration = 42L,
+                    displayGeneration = currentGeneration + 1,
+                ),
+            )
+            assertEquals(currentGeneration, AutoDisplayDispatcher.generationForTests())
+            assertNull(field(activity, "autoDisplayGeneration").get(activity))
+
+            field(activity, "autoConnectGeneration").set(activity, 99L)
+            dispatchOnNewIntent(
+                activity,
+                CarPlayHostActions.createInternalIntent(
+                    activity,
+                    CarPlayHostActions.OPEN_CARPLAY,
+                    displayGeneration = currentGeneration + 1,
+                ),
+            )
+            assertEquals(99L, field(activity, "autoConnectGeneration").get(activity))
+            assertEquals(currentGeneration, AutoDisplayDispatcher.generationForTests())
+            assertNull(field(activity, "autoDisplayGeneration").get(activity))
+
+            dispatchOnNewIntent(
+                activity,
+                CarPlayHostActions.createInternalIntent(
+                    activity,
+                    CarPlayHostActions.SHOW_CARPLAY,
+                    displayGeneration = currentGeneration,
+                ),
+            )
+            assertEquals(currentGeneration, field(activity, "autoDisplayGeneration").get(activity))
+            assertFalse(activity.isFinishing)
+            assertNull(shadowOf(activity.application).nextStartedActivity)
+        } finally {
+            AutoDisplayDispatcher.resetForTests()
+            AutoConnectCoordinator.shared.resetForTests()
+            CarPlayBackgroundSession.clear()
+            DiPlayPreferences.saveAutoConnect(activity, false)
+            field(CarPlayBackgroundSession, "owner").set(CarPlayBackgroundSession, previousOwner)
+            bootstrapReady.setBoolean(DiPlayBootstrap, wasBootstrapReady)
+        }
+    }
+
+    @Test
+    fun showIntentAfterTheSessionEndsDoesNotStartAConnection() {
+        val bootstrapReady = field(DiPlayBootstrap, "ready")
+        val wasBootstrapReady = bootstrapReady.getBoolean(DiPlayBootstrap)
+        bootstrapReady.setBoolean(DiPlayBootstrap, true)
+        try {
+            val seedHost = Robolectric.buildActivity(CarPlayHostActivity::class.java).create().get()
+            DiPlayPreferences.saveAutoConnect(seedHost, true)
+            setFakeSession(seedHost)
+            AutoDisplayDispatcher.showExistingSession(seedHost, "current")
+            val generation = requireNotNull(AutoDisplayDispatcher.generationForTests())
+            AutoDisplayDispatcher.onSessionEnded()
+            CarPlayBackgroundSession.clear()
+            clearStartedActivities(seedHost)
+
+            val lifecycle = Robolectric.buildActivity(
+                CarPlayHostActivity::class.java,
+                CarPlayHostActions.createInternalIntent(
+                    seedHost,
+                    CarPlayHostActions.SHOW_CARPLAY,
+                    displayGeneration = generation,
+                ),
+            ).create()
+            val host = lifecycle.get()
+
+            assertTrue(host.isFinishing)
+            assertNull(shadowOf(host.application).nextStartedActivity)
+        } finally {
+            AutoDisplayDispatcher.resetForTests()
+            AutoConnectCoordinator.shared.resetForTests()
+            CarPlayBackgroundSession.clear()
+            DiPlayPreferences.saveAutoConnect(RuntimeEnvironment.getApplication(), false)
+            bootstrapReady.setBoolean(DiPlayBootstrap, wasBootstrapReady)
+        }
+    }
+
+    @Test
+    fun stoppedNotificationShowDoesNotOpenAHost() {
+        val bootstrapReady = field(DiPlayBootstrap, "ready")
+        val wasBootstrapReady = bootstrapReady.getBoolean(DiPlayBootstrap)
+        bootstrapReady.setBoolean(DiPlayBootstrap, true)
+        try {
+            val previousOwner = field(CarPlayBackgroundSession, "owner").get(CarPlayBackgroundSession)
+            val seedHost = Robolectric.buildActivity(CarPlayHostActivity::class.java).create().get()
+            setFakeSession(seedHost)
+            CarPlayBackgroundSession.clear()
+            clearStartedActivities(seedHost)
+            val lifecycle = Robolectric.buildActivity(
+                CarPlayHostActivity::class.java,
+                CarPlayHostActions.createNotificationShowIntent(
+                    RuntimeEnvironment.getApplication(),
+                ),
+            ).create()
+            val host = lifecycle.get()
+
+            assertTrue(host.isFinishing)
+            assertNull(shadowOf(host.application).nextStartedActivity)
+            DiPlayPreferences.saveAutoConnect(host, false)
+            field(CarPlayBackgroundSession, "owner").set(CarPlayBackgroundSession, previousOwner)
+        } finally {
+            AutoDisplayDispatcher.resetForTests()
+            AutoConnectCoordinator.shared.resetForTests()
+            CarPlayBackgroundSession.clear()
+            bootstrapReady.setBoolean(DiPlayBootstrap, wasBootstrapReady)
+        }
+    }
+
+    @Test
+    fun stoppedNotificationOpenDoesNotStartAConnection() {
+        val bootstrapReady = field(DiPlayBootstrap, "ready")
+        val wasBootstrapReady = bootstrapReady.getBoolean(DiPlayBootstrap)
+        bootstrapReady.setBoolean(DiPlayBootstrap, true)
+        try {
+            val lifecycle = Robolectric.buildActivity(
+                CarPlayHostActivity::class.java,
+                CarPlayHostActions.createNotificationOpenIntent(
+                    RuntimeEnvironment.getApplication(),
+                ),
+            ).create()
+            val host = lifecycle.get()
+
+            assertTrue(host.isFinishing)
+            assertNull(shadowOf(host.application).nextStartedActivity)
+        } finally {
+            AutoDisplayDispatcher.resetForTests()
+            AutoConnectCoordinator.shared.resetForTests()
+            CarPlayBackgroundSession.clear()
+            bootstrapReady.setBoolean(DiPlayBootstrap, wasBootstrapReady)
+        }
+    }
+
+    private fun setFakeSession(owner: Any) {
+        field(CarPlayBackgroundSession, "stopAction").set(
+            CarPlayBackgroundSession,
+            { completion: () -> Unit -> completion() },
+        )
+        field(CarPlayBackgroundSession, "owner").set(CarPlayBackgroundSession, owner)
     }
 
     private fun createSession(): AirPlaySession {

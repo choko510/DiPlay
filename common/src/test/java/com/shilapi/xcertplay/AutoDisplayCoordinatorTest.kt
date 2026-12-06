@@ -283,6 +283,78 @@ class AutoDisplayCoordinatorTest {
         assertTrue(begin(key = "manual-open") is AutoDisplayDecision.Dispatch)
     }
 
+    @Test
+    fun ad16_sameAutoConnectGenerationWithAnotherKeyDoesNotRenewTheBudget() {
+        val generation = (begin(key = "first") as AutoDisplayDecision.Dispatch).generation
+        now += 1_000L
+        assertEquals(2, (coordinator.retryDue(false) as AutoDisplayDecision.Dispatch).attempt)
+
+        val duplicate = begin(key = "same-auto-generation") as AutoDisplayDecision.Ignored
+        assertEquals(AutoDisplaySkipReason.DUPLICATE_REQUEST, duplicate.reason)
+        assertEquals(generation, coordinator.currentGeneration())
+        assertEquals(19_000L, coordinator.remainingMillis())
+        assertTrue(coordinator.summary().contains("attempts=2"))
+
+        now += 19_000L
+        val stopped = coordinator.retryDue(false) as AutoDisplayDecision.Stopped
+        assertEquals(AutoDisplaySkipReason.EXPIRED, stopped.reason)
+        assertTrue(stopped.failed)
+        assertFalse(coordinator.hasActiveRequest())
+    }
+
+    @Test
+    fun ad17_expiredDuplicateDoesNotGetANewDeadline() {
+        begin()
+        now += 20_000L
+
+        val stopped = begin(key = "another-key") as AutoDisplayDecision.Stopped
+
+        assertEquals(AutoDisplaySkipReason.EXPIRED, stopped.reason)
+        assertEquals(AutoDisplayState.FAILED, coordinator.currentState())
+        assertFalse(coordinator.hasActiveRequest())
+    }
+
+    @Test
+    fun ad18_lateForegroundAndVideoDoNotReviveAnExpiredRequest() {
+        val generation = (begin() as AutoDisplayDecision.Dispatch).generation
+        now += 20_000L
+
+        val foreground = coordinator.onHostForeground(generation) as AutoDisplayDecision.Stopped
+        assertEquals(AutoDisplaySkipReason.EXPIRED, foreground.reason)
+        assertEquals(AutoDisplayState.FAILED, coordinator.currentState())
+        assertFalse(coordinator.hasActiveRequest())
+
+        val lateAgain = coordinator.onHostForeground(generation) as AutoDisplayDecision.Ignored
+        assertFalse(lateAgain.generation == generation && coordinator.hasActiveRequest())
+        val lateVideo = coordinator.onVideoFrame(generation) as AutoDisplayDecision.Ignored
+        assertFalse(lateVideo.generation == generation && coordinator.hasActiveRequest())
+    }
+
+    @Test
+    fun ad19_lateVideoAfterTheDeadlineIsRejected() {
+        val generation = (begin() as AutoDisplayDecision.Dispatch).generation
+        assertEquals(AutoDisplayDecision.Foreground(generation, 1), coordinator.onHostForeground(generation))
+        now += 20_000L
+
+        val stopped = coordinator.onVideoFrame(generation) as AutoDisplayDecision.Stopped
+        assertEquals(AutoDisplaySkipReason.EXPIRED, stopped.reason)
+        assertFalse(coordinator.hasActiveRequest())
+    }
+
+    @Test
+    fun ad20_duplicateForegroundDoesNotExtendThePostVideoWindow() {
+        val generation = (begin() as AutoDisplayDecision.Dispatch).generation
+        coordinator.onHostForeground(generation)
+        assertEquals(AutoDisplayDecision.VideoConfirmed(generation), coordinator.onVideoFrame(generation))
+
+        now += 1_000L
+        assertEquals(AutoDisplayDecision.Foreground(generation, 1), coordinator.onHostForeground(generation))
+        now += 1_000L
+        val paused = coordinator.onHostPaused(generation) as AutoDisplayDecision.Ignored
+        assertEquals(AutoDisplaySkipReason.WINDOW_CLOSED, paused.reason)
+        assertEquals(AutoDisplayState.IDLE, coordinator.currentState())
+    }
+
     private fun newCoordinator(stabilizationMillis: Long = 20_000L) = AutoDisplayCoordinator(
         clock = { now },
         logger = {},
@@ -297,8 +369,9 @@ class AutoDisplayCoordinatorTest {
         key: String = "launch-key",
         enabled: Boolean = true,
         hostForeground: Boolean = false,
+        autoGeneration: Long = 7L,
     ): AutoDisplayDecision = coordinator.begin(
-        request(key),
+        request(key, autoGeneration),
         enabled = enabled,
         hostForeground = hostForeground,
         launchNow = true,

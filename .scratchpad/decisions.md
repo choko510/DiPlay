@@ -21,11 +21,12 @@
 - **同一ホストの再利用：** 表示は既存の `CarPlayHostActivity`（`singleTask`）へ `SHOW_CARPLAY` + `NEW_TASK|SINGLE_TOP` を送る。`OPEN_CARPLAY` を使わないため、Split/DSP/レイアウトの初期化をやり直さない。二重Activityを作らず、既存セッションをそのまま前面化する。
 - **成功判定：** `startActivity` 成功は表示成功ではない。ホストの `onResume` と `onWindowFocusChanged(true)` でActivity表示を確認し、Surfaceへの初回MAINフレームで映像到着を別に記録する。映像が来ないことだけを理由に再起動しない。映像確認前でもActivityが前面なら再試行を止める。
 - **安定化：** 1/2/4/8秒の上限付き再試行、最大5回・20秒。pauseで前面が失われたら窓内で再試行する。映像確認後2秒以内のpauseは起動直後のランチャー奪取とみなし、2秒以上安定した後のpauseはユーザー離脱とみなして停止する。恒久的な前面競合はしない。
-- **抑制：** 明示的切断、設定#3 OFF、内部設定遷移、外部Settings画面を開く操作（表示要求がある場合のみ）、アプリ終了操作、stale generation、期限切れ、セッション終了、画面OFFで表示要求を破棄する。USB/手動OPENでホスト所有権が移った場合は、自動表示要求を再試行せず `SUPERSEDED` で破棄する。車両起動（BOOT/ACC復帰）と新規ユーザー起動で抑制をリセットする。OS/ランチャーとユーザー操作は完全には区別できないため、上限付き再試行と明示的な通知フォールバックを安全側の解とする。
+- **抑制：** 明示的切断、設定#3 OFF、内部設定遷移、外部Settings画面を開く操作（表示要求がある場合のみ）、明示的なアプリ離脱（`onUserLeaveHint`）、stale generation、期限切れ、セッション終了、画面OFFで表示要求を破棄する。`onUserLeaveHint` はホーム/履歴からの離脱を表すが、設定画面など同一アプリ外のActivity起動とも完全には区別できない。USB/手動OPENでホスト所有権が移った場合は、自動表示要求を再試行せず `SUPERSEDED` で破棄する。新規の車両起動と新規ユーザー起動で抑制をリセットする。OS/ランチャーとユーザー操作は完全には区別できないため、上限付き再試行と明示的な通知フォールバックを安全側の解とする。
 - **設定#3：** `auto_show_carplay` は既定ON（既存ユーザーは移行不要）。#2（自動接続）がONのときだけ機能し、#1（車起動）とは独立。OFFでも接続確立に必要なホストの初回起動は残るが、既存セッションの再表示・自動再前面化・再試行は行わない。
 - **Android 10 BAL：** FGSは前面扱いにならず、背景からのActivity起動は拒否され得る（例外なし）。`SYSTEM_ALERT_WINDOW`、`moveTaskToFront`、非公開API、アクセシビリティ、ダミーオーバーレイ、Full Screen Intentの濫用は使わない。拒否時は通知の `PendingIntent` でユーザーが明示的に開く。TS10/K706のOEM許可は実機で確認するまで成功と主張しない。
-- **復帰経路：** フルブートは `BOOT_COMPLETED`、プロセス生存中のACC復帰は `DiPlaySessionService` の動的 `ACTION_SCREEN_ON` で処理する。`ACTION_SCREEN_ON` はmanifest登録できない。SCREEN_ONはセッションが生きている場合の再表示だけで、切れている場合の再接続はlauncher再起動/USB attachに委ねる。プロセスがACC OFFで死亡した場合、ACC ONを検知するブロードキャストはなく、BOOT_COMPLETED/USB attach/ランチャー起動まで自動表示できない。
-- **通知フォールバック：** 背景起点（BOOT/SCREEN_ON/AUTO_CONNECT/SESSION）の最終失敗時で、既存セッションがある場合だけ `diplay_auto_display` を出す。セッションなし・停止中は通知を出さず、既存の起動通知/画面に委ねる。ホスト前面確認・セッション終了・切断・設定OFF・内部遷移・明示的なアプリ離脱・車両起動で取り下げる。通知は `SHOW_CARPLAY` を直接開き、プロセス内トークンに依存しない。
+- **復帰経路：** フルブートは `BOOT_COMPLETED`、プロセス生存中の車両起動は既存の自動接続/明示起動経路で処理する。`ACTION_SCREEN_ON` はmanifest登録不可で、通常のスマートフォン画面点灯でも発生しACC ONを証明しないため、`DiPlaySessionService` の動的receiverはログだけに使う。SCREEN_ONでは前面表示も再接続も開始しない。プロセスがACC OFFで死亡した場合、ACC ONを検知するブロードキャストはなく、BOOT_COMPLETED/USB attach/ランチャー起動まで自動表示できない。
+- **世代と所有権：** 表示世代、自動接続世代、通信セッションを別々に扱う。古い `SHOW_CARPLAY`/`OPEN_CARPLAY`、古いActivityのpause/focus/destroyは、現在の表示世代・再試行・通知・所有Activityを変更しない。`SHOW_CARPLAY` は表示専用で、接続・権限・VPN/Bluetooth/USBを開始しない。セッション終了後も「自動表示済み」の自動接続世代は保持し、同じセッションの切断復旧で再前面化しない。新しい車両起動/明示起動だけがリセットする。
+- **通知フォールバック：** 背景起点（BOOT/AUTO_CONNECT/SESSION）の最終失敗時で、既存セッションがある場合だけ `diplay_auto_display` を出す。セッションなし・停止中は通知を出さず、既存の起動通知/画面に委ねる。ホスト前面確認・セッション終了・切断・設定OFF・内部遷移・明示的なアプリ離脱・車両起動で取り下げる。通知は表示要求の検証を通して `SHOW_CARPLAY` を直接開き、プロセス内トークンに依存しない。停止済みセッションを復活させない。
 
 ## 開発・証拠
 

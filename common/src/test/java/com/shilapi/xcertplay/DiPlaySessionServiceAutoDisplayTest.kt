@@ -5,9 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Looper
 import org.junit.After
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -49,21 +47,19 @@ class DiPlaySessionServiceAutoDisplayTest {
     }
 
     @Test
-    fun ad23_screenOnShowsAnExistingSessionAndScreenOffStopsTrying() {
+    fun ad23_screenOnDoesNotForegroundAnExistingSessionAndScreenOffKeepsIt() {
         setFakeSession()
 
         app.sendBroadcast(Intent(Intent.ACTION_SCREEN_ON))
         shadowOf(Looper.getMainLooper()).idle()
 
-        val started = shadowOf(app).nextStartedActivity
-        assertNotNull("ACC-on wake did not show the existing session", started)
-        assertEquals(CarPlayHostActions.SHOW_CARPLAY, CarPlayHostActions.consumeInternalAction(started))
+        assertNull("unverified screen-on must not foreground CarPlay", shadowOf(app).nextStartedActivity)
         assertTrue(CarPlayBackgroundSession.hasSession())
+        assertFalse(AutoDisplayDispatcher.summaryForTests().contains("state=requested"))
 
         app.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF))
         shadowOf(Looper.getMainLooper()).idle()
-        assertFalse(AutoDisplayDispatcher.summaryForTests().contains("state=requested"))
-        assertFalse(AutoDisplayDispatcher.summaryForTests().contains("state=activity_confirmed"))
+        assertTrue("screen-off must not end the communication session", CarPlayBackgroundSession.hasSession())
     }
 
     @Test

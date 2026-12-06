@@ -92,7 +92,10 @@ class CarPlayHostActionsTest {
         val application = RuntimeEnvironment.getApplication()
         val intent = CarPlayHostActions.createNotificationShowIntent(application)
 
-        assertEquals(CarPlayHostActions.SHOW_CARPLAY, CarPlayHostActions.consumeInternalAction(intent))
+        val request = CarPlayHostActions.consumeInternalRequest(intent)
+        assertEquals(CarPlayHostActions.SHOW_CARPLAY, request?.action)
+        assertTrue(request?.manualNotification == true)
+        assertNull(request?.displayGeneration)
     }
 
     @Test
@@ -109,7 +112,9 @@ class CarPlayHostActionsTest {
             pendingIntent.send()
             val launchedIntent = shadowOf(application).nextStartedActivity
             assertNotNull(launchedIntent)
-            assertEquals(CarPlayHostActions.OPEN_CARPLAY, CarPlayHostActions.consumeInternalAction(launchedIntent))
+            val request = CarPlayHostActions.consumeInternalRequest(launchedIntent)
+            assertEquals(CarPlayHostActions.OPEN_CARPLAY, request?.action)
+            assertTrue(request?.manualNotification == true)
         }
     }
 

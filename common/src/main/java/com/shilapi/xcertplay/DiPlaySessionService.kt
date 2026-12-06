@@ -23,12 +23,13 @@ class DiPlaySessionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        // SCREEN_ON cannot be declared in the manifest. Register only while a session is alive so
-        // an ACC-on wake can re-request display without introducing another resident service.
+        // SCREEN_ON cannot be declared in the manifest. It is observed only while a session is
+        // alive, but an ordinary phone display wake is indistinguishable from ACC-on, so it must
+        // not become an automatic foreground request. SCREEN_OFF still cancels pending display.
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
-                    Intent.ACTION_SCREEN_ON -> AutoDisplayDispatcher.onVehicleWake(context)
+                    Intent.ACTION_SCREEN_ON -> AutoDisplayDispatcher.onScreenOn(context)
                     Intent.ACTION_SCREEN_OFF -> AutoDisplayDispatcher.onScreenOff()
                 }
             }

@@ -63,7 +63,14 @@ class AutoDisplayDispatcherTest {
 
         val generation = AutoDisplayDispatcher.generationForTests()
         assertNotNull(generation)
-        val host = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val host = Robolectric.buildActivity(Activity::class.java).create().get()
+        assertTrue(
+            AutoDisplayDispatcher.onHostDisplayRequested(
+                host,
+                generation,
+                requireExistingSession = false,
+            ),
+        )
         AutoDisplayDispatcher.onHostFocusChanged(host, true, generation)
         shadowOf(Looper.getMainLooper()).idleFor(10, TimeUnit.SECONDS)
 
@@ -77,11 +84,18 @@ class AutoDisplayDispatcherTest {
         setFakeSession()
         AutoDisplayDispatcher.showExistingSession(app, "launch")
         val generation = AutoDisplayDispatcher.generationForTests()
-        val host = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val host = Robolectric.buildActivity(Activity::class.java).create().get()
 
         assertFalse(AutoDisplayDispatcher.onFirstVideoFrame(host, generation))
         assertFalse(AutoDisplayDispatcher.summaryForTests().contains("video_confirmed=true"))
 
+        assertTrue(
+            AutoDisplayDispatcher.onHostDisplayRequested(
+                host,
+                generation,
+                requireExistingSession = false,
+            ),
+        )
         AutoDisplayDispatcher.onHostFocusChanged(host, true, generation)
         assertTrue(AutoDisplayDispatcher.onFirstVideoFrame(host, generation))
         assertTrue(AutoDisplayDispatcher.onFirstVideoFrame(host, generation))
@@ -194,13 +208,21 @@ class AutoDisplayDispatcherTest {
 
     @Test
     fun ad26_staleHostFocusDoesNotConfirmANewDisplayGeneration() {
+        setFakeSession()
         val first = AutoDisplayDispatcher.prepareAutoConnectLaunch(app, "first", 1L)
         val second = AutoDisplayDispatcher.prepareAutoConnectLaunch(app, "second", 2L)
         assertNotNull(first)
         assertNotNull(second)
         assertNotEquals(first, second)
 
-        val host = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val host = Robolectric.buildActivity(Activity::class.java).create().get()
+        assertTrue(
+            AutoDisplayDispatcher.onHostDisplayRequested(
+                host,
+                second,
+                requireExistingSession = false,
+            ),
+        )
         AutoDisplayDispatcher.onHostFocusChanged(host, true, first)
         shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
 
@@ -210,11 +232,150 @@ class AutoDisplayDispatcherTest {
         host.finish()
     }
 
-    private fun setFakeSession() {
+    @Test
+    fun ad28_staleShowAndStaleHostCallbacksDoNotAffectTheCurrentRequest() {
+        setFakeSession()
+        AutoDisplayDispatcher.showExistingSession(app, "current")
+        val currentGeneration = requireNotNull(AutoDisplayDispatcher.generationForTests())
+        shadowOf(app).clearNextStartedActivities()
+
+        val oldHost = Robolectric.buildActivity(Activity::class.java).create().get()
+        assertFalse(
+            AutoDisplayDispatcher.onHostDisplayRequested(
+                oldHost,
+                currentGeneration + 1,
+                requireExistingSession = false,
+            ),
+        )
+        assertFalse(AutoDisplayDispatcher.onFirstVideoFrame(oldHost, currentGeneration + 1))
+        AutoDisplayDispatcher.onHostPaused(oldHost, currentGeneration + 1)
+        AutoDisplayDispatcher.onHostDestroyed(oldHost, currentGeneration + 1)
+
+        assertEquals(currentGeneration, AutoDisplayDispatcher.generationForTests())
+        assertTrue(AutoDisplayDispatcher.summaryForTests().contains("state=requested"))
+        assertNull("a stale SHOW restarted the current display", shadowOf(app).nextStartedActivity)
+        oldHost.finish()
+    }
+
+    @Test
+    fun ad33_aNonOwnerActivityWithTheCurrentGenerationCannotChangeTheHost() {
+        val host = Robolectric.buildActivity(Activity::class.java).create().get()
+        setFakeSession(host)
+        AutoDisplayDispatcher.showExistingSession(host, "current")
+        val generation = requireNotNull(AutoDisplayDispatcher.generationForTests())
+        assertTrue(AutoDisplayDispatcher.onHostDisplayRequested(host, generation))
+        AutoDisplayDispatcher.onHostFocusChanged(host, true, generation)
+        shadowOf(app).clearNextStartedActivities()
+
+        val stranger = Robolectric.buildActivity(Activity::class.java).create().get()
+        assertFalse(
+            AutoDisplayDispatcher.onHostDisplayRequested(
+                stranger,
+                generation,
+                requireExistingSession = false,
+            ),
+        )
+        AutoDisplayDispatcher.onHostFocusChanged(stranger, false, generation)
+        AutoDisplayDispatcher.onHostPaused(stranger, generation)
+        AutoDisplayDispatcher.onHostDestroyed(stranger, generation)
+        assertFalse(AutoDisplayDispatcher.onFirstVideoFrame(stranger, generation))
+
+        assertEquals(generation, AutoDisplayDispatcher.generationForTests())
+        assertTrue(AutoDisplayDispatcher.summaryForTests().contains("state=activity_confirmed"))
+        assertNull("a non-owner Activity changed the current display", shadowOf(app).nextStartedActivity)
+        stranger.finish()
+        host.finish()
+    }
+
+    @Test
+    fun ad29_sessionEndDoesNotReviveAConsumedAutoDisplayRequest() {
+        val host = Robolectric.buildActivity(Activity::class.java).create().get()
+        setFakeSession(host)
+
+        AutoDisplayDispatcher.onSessionActive(host, 7L, null)
+        assertNotNull("the first legitimate session activation did not display", shadowOf(app).nextStartedActivity)
+        shadowOf(app).clearNextStartedActivities()
+
+        AutoDisplayDispatcher.onSessionEnded()
+        AutoDisplayDispatcher.onSessionActive(host, 7L, null)
+        assertNull("a same-generation reconnect revived a consumed display", shadowOf(app).nextStartedActivity)
+
+        AutoDisplayDispatcher.onVehicleStart()
+        AutoDisplayDispatcher.onSessionActive(host, 7L, null)
+        assertNotNull("a new vehicle start did not allow display", shadowOf(app).nextStartedActivity)
+        host.finish()
+    }
+
+    @Test
+    fun ad30_userLeaveHintAfterVideoSuppressesTheRetry() {
+        val host = Robolectric.buildActivity(Activity::class.java).create().get()
+        setFakeSession(host)
+        AutoDisplayDispatcher.showExistingSession(app, "current")
+        val generation = AutoDisplayDispatcher.generationForTests()
+        assertNotNull(generation)
+        assertTrue(AutoDisplayDispatcher.onHostDisplayRequested(host, generation))
+        AutoDisplayDispatcher.onHostFocusChanged(host, true, generation)
+        assertTrue(AutoDisplayDispatcher.onFirstVideoFrame(host, generation))
+        shadowOf(app).clearNextStartedActivities()
+
+        AutoDisplayDispatcher.onUserLeaveHint(host)
+        AutoDisplayDispatcher.onHostPaused(host, generation)
+        shadowOf(Looper.getMainLooper()).idleFor(10, TimeUnit.SECONDS)
+
+        assertNull("user-leave was overridden by the video retry window", shadowOf(app).nextStartedActivity)
+        assertTrue(AutoDisplayDispatcher.summaryForTests().contains("suppressed=user_left_app"))
+        host.finish()
+    }
+
+    @Test
+    fun ad31_expiredRequestRejectsDelayedHostEvents() {
+        setFakeSession()
+        AutoDisplayDispatcher.showExistingSession(app, "current")
+        val generation = AutoDisplayDispatcher.generationForTests()
+        assertNotNull(generation)
+        shadowOf(app).clearNextStartedActivities()
+
+        shadowOf(Looper.getMainLooper()).idleFor(21, TimeUnit.SECONDS)
+        shadowOf(app).clearNextStartedActivities()
+
+        assertFalse(AutoDisplayDispatcher.isDisplayGenerationCurrent(generation))
+        val host = Robolectric.buildActivity(Activity::class.java).create().get()
+        assertFalse(
+            AutoDisplayDispatcher.onHostDisplayRequested(
+                host,
+                generation,
+                requireExistingSession = false,
+            ),
+        )
+        assertFalse(AutoDisplayDispatcher.onFirstVideoFrame(host, generation))
+        assertNull("a delayed host event restarted an expired request", shadowOf(app).nextStartedActivity)
+        host.finish()
+    }
+
+    @Test
+    fun ad32_notificationShowCannotDisplayAStoppedSession() {
+        setFakeSession()
+        AutoDisplayDispatcher.showExistingSession(app, "current")
+        AutoDisplayDispatcher.onSessionEnded()
+        CarPlayBackgroundSession.clear()
+        shadowOf(app).clearNextStartedActivities()
+
+        val request = CarPlayHostActions.consumeInternalRequest(
+            CarPlayHostActions.createNotificationShowIntent(app),
+        )
+        assertTrue(request?.manualNotification == true)
+        assertFalse(AutoDisplayDispatcher.canShowExistingSession(app))
+        assertNull("a notification revived a stopped session", shadowOf(app).nextStartedActivity)
+    }
+
+    private fun setFakeSession(owner: Any? = null) {
         val field = CarPlayBackgroundSession::class.java.getDeclaredField("stopAction").apply {
             isAccessible = true
         }
         field.set(CarPlayBackgroundSession, { completion: () -> Unit -> completion() })
+        CarPlayBackgroundSession::class.java.getDeclaredField("owner").apply {
+            isAccessible = true
+        }.set(CarPlayBackgroundSession, owner)
     }
 
     private fun clearPreferences() {

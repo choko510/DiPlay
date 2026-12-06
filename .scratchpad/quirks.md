@@ -11,4 +11,5 @@
 - **署名:** release鍵がない場合 `validateSigningRelease` はfail closed。debug署名による入替を製品署名・rollback成功と扱わない。
 - **Actions:** docs-only・Draft・FROM-CACHE・cancel/retryを確認し、runの `head_sha` と実行済みtaskだけをPASSの根拠にする。このリポジトリはActions自体が無効で、`workflow_dispatch` もHTTP 422になるためCI結果を捏造しない。
 - **動的receiver（API<33）：** `ContextCompat.registerReceiver(..., RECEIVER_NOT_EXPORTED)` はAPI 28–32で `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` を要求し、未宣言だとRobolectric/実機で `SecurityException`。本プロジェクトは `Build.VERSION.SDK_INT >= 33` のときだけflag付き `registerReceiver`、それ未満はflagなしの直接呼び出しにする（`DiPlaySessionService` の画面ON/OFF受信）。
+- **`onUserLeaveHint`：** ホーム/履歴へのユーザー離脱では呼ばれるが、アプリ自身が別Activity（外部Settingsなど）を開始した場合は呼ばれない。外部Settingsをこのコールバックだけで検出・抑制しない。
 - **BALとRobolectric：** Robolectricは `startActivity` を記録するが、Android 10の背景Activity起動制限（FGSは前面扱いにならない）を再現しない。RobolectricでActivityが生成されたことを実機の前面表示成功の証拠にしない。

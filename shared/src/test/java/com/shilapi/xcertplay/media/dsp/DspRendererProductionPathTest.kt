@@ -2997,57 +2997,59 @@ class DspRendererProductionPathTest {
 
     @Test
     fun speedVolumeUsesAScalarChannelWithoutRebuildingThePipeline() {
-        val initial = DspRuntimeConfig(enabled = true)
-        val provider = MutableConfigProvider(initial)
-        val preparedPipelines = AtomicInteger()
-        val processorRef = AtomicReference<HotProcessor?>()
-        val renderer = renderer(
-            format = audioFormat(AudioCodecKind.LPCM, channels = 2),
-            initialConfig = initial,
-            provider = provider,
-            pipelinePreparer = { audioFormat, _ ->
-                preparedPipelines.incrementAndGet()
-                HotProcessor(audioFormat).also(processorRef::set).let {
-                    DspPcmPipeline(audioFormat, it, forceInitialLatencySilence = false)
-                }
-            },
-        )
-        try {
-            renderer.prepareLpcmPipelineForTesting()
-            renderer.beginTrackGenerationForTesting()
-            renderer.processDecodedPcmForTesting(
-                source = pcm16(frames = 64, channels = 2, sample = 300),
-                offset = 0,
-                length = 256,
-                decoderEncoding = AndroidAudioFormat.ENCODING_PCM_16BIT,
-                sourceSample = 100L,
+        for (autoHeadroomEnabled in listOf(true, false)) {
+            val initial = DspRuntimeConfig(enabled = true, autoHeadroomEnabled = autoHeadroomEnabled)
+            val provider = MutableConfigProvider(initial)
+            val preparedPipelines = AtomicInteger()
+            val processorRef = AtomicReference<HotProcessor?>()
+            val renderer = renderer(
+                format = audioFormat(AudioCodecKind.LPCM, channels = 2),
+                initialConfig = initial,
+                provider = provider,
+                pipelinePreparer = { audioFormat, _ ->
+                    preparedPipelines.incrementAndGet()
+                    HotProcessor(audioFormat).also(processorRef::set).let {
+                        DspPcmPipeline(audioFormat, it, forceInitialLatencySilence = false)
+                    }
+                },
             )
-            val activePipeline = renderer.dspPipeline
-            val generation = renderer.dspGenerationForTesting
-            val processor = requireNotNull(processorRef.get())
-            assertEquals(1, preparedPipelines.get())
-            assertEquals(0L, processor.speedSequence)
+            try {
+                renderer.prepareLpcmPipelineForTesting()
+                renderer.beginTrackGenerationForTesting()
+                renderer.processDecodedPcmForTesting(
+                    source = pcm16(frames = 64, channels = 2, sample = 300),
+                    offset = 0,
+                    length = 256,
+                    decoderEncoding = AndroidAudioFormat.ENCODING_PCM_16BIT,
+                    sourceSample = 100L,
+                )
+                val activePipeline = renderer.dspPipeline
+                val generation = renderer.dspGenerationForTesting
+                val processor = requireNotNull(processorRef.get())
+                assertEquals(1, preparedPipelines.get())
+                assertEquals(0L, processor.speedSequence)
 
-            val target = DspSpeedCompensationConfig.fromAttenuationDb(4.0, sequence = 9L)
-            provider.updateSpeedCompensation(target)
-            renderer.processDecodedPcmForTesting(
-                source = pcm16(frames = 64, channels = 2, sample = 300),
-                offset = 0,
-                length = 256,
-                decoderEncoding = AndroidAudioFormat.ENCODING_PCM_16BIT,
-                sourceSample = 164L,
-            )
+                val target = DspSpeedCompensationConfig.fromAttenuationDb(4.0, sequence = 9L)
+                provider.updateSpeedCompensation(target)
+                renderer.processDecodedPcmForTesting(
+                    source = pcm16(frames = 64, channels = 2, sample = 300),
+                    offset = 0,
+                    length = 256,
+                    decoderEncoding = AndroidAudioFormat.ENCODING_PCM_16BIT,
+                    sourceSample = 164L,
+                )
 
-            assertEquals("speed must not prepare a new graph", 1, preparedPipelines.get())
-            assertTrue("speed must not swap the active pipeline", activePipeline === renderer.dspPipeline)
-            assertEquals("speed must not advance the DSP generation", generation, renderer.dspGenerationForTesting)
-            assertFalse(renderer.hasPendingHotApplyForTesting)
-            assertEquals("speed must not enter the HOT queue", 0, processor.hotUpdateEnqueueAttempts)
-            assertEquals(9L, processor.speedSequence)
-            assertEquals(0.6309573444801932, processor.speedCurrentGain, 1e-9)
-            assertEquals(0.6309573444801932, processor.speedTargetGain, 1e-9)
-        } finally {
-            renderer.releaseForTesting()
+                assertEquals("speed must not prepare a new graph", 1, preparedPipelines.get())
+                assertTrue("speed must not swap the active pipeline", activePipeline === renderer.dspPipeline)
+                assertEquals("speed must not advance the DSP generation", generation, renderer.dspGenerationForTesting)
+                assertFalse(renderer.hasPendingHotApplyForTesting)
+                assertEquals("speed must not enter the HOT queue", 0, processor.hotUpdateEnqueueAttempts)
+                assertEquals(9L, processor.speedSequence)
+                assertEquals(0.6309573444801932, processor.speedCurrentGain, 1e-9)
+                assertEquals(0.6309573444801932, processor.speedTargetGain, 1e-9)
+            } finally {
+                renderer.releaseForTesting()
+            }
         }
     }
 

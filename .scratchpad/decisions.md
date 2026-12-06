@@ -15,6 +15,18 @@
 - **所有権移行と復旧：** USB/手動セッション開始時は自動接続世代を無効化し、古いホストコールバックを無視する。ホストもUSB Intent受信時に古い自動接続世代を破棄する。プロセス死亡で残った権限待ちは、現在の自動接続設定がONの場合だけ新しい要求として復旧する。セッション未成立のホスト終了は起動失敗として扱い、要求を残留させない。
 - **起動フォールバック：** `BOOT_COMPLETED` からのActivity起動はOS/OEMが拒否し得る。起動前に通知を用意し、Activity起動後に取消す。非公開APIや権限回避は使わない。
 
+## 自動表示
+
+- **責務分離：** 自動接続の成否と表示は別。表示は `AutoDisplayCoordinator` が状態だけを決め、`AutoDisplayDispatcher` が main thread で `SHOW_CARPLAY` を送る。接続要求の再実行、`CarPlayController` の再生成、AirPlay/USB/Bluetoothの切断・再接続は行わない。
+- **同一ホストの再利用：** 表示は既存の `CarPlayHostActivity`（`singleTask`）へ `SHOW_CARPLAY` + `NEW_TASK|SINGLE_TOP` を送る。`OPEN_CARPLAY` を使わないため、Split/DSP/レイアウトの初期化をやり直さない。二重Activityを作らず、既存セッションをそのまま前面化する。
+- **成功判定：** `startActivity` 成功は表示成功ではない。ホストの `onResume` と `onWindowFocusChanged(true)` でActivity表示を確認し、Surfaceへの初回MAINフレームで映像到着を別に記録する。映像が来ないことだけを理由に再起動しない。映像確認前でもActivityが前面なら再試行を止める。
+- **安定化：** 1/2/4/8秒の上限付き再試行、最大5回・20秒。pauseで前面が失われたら窓内で再試行する。映像確認後2秒以内のpauseは起動直後のランチャー奪取とみなし、2秒以上安定した後のpauseはユーザー離脱とみなして停止する。恒久的な前面競合はしない。
+- **抑制：** 明示的切断、設定#3 OFF、内部設定遷移、外部Settings画面を開く操作（表示要求がある場合のみ）、アプリ終了操作、stale generation、期限切れ、セッション終了、画面OFFで表示要求を破棄する。USB/手動OPENでホスト所有権が移った場合は、自動表示要求を再試行せず `SUPERSEDED` で破棄する。車両起動（BOOT/ACC復帰）と新規ユーザー起動で抑制をリセットする。OS/ランチャーとユーザー操作は完全には区別できないため、上限付き再試行と明示的な通知フォールバックを安全側の解とする。
+- **設定#3：** `auto_show_carplay` は既定ON（既存ユーザーは移行不要）。#2（自動接続）がONのときだけ機能し、#1（車起動）とは独立。OFFでも接続確立に必要なホストの初回起動は残るが、既存セッションの再表示・自動再前面化・再試行は行わない。
+- **Android 10 BAL：** FGSは前面扱いにならず、背景からのActivity起動は拒否され得る（例外なし）。`SYSTEM_ALERT_WINDOW`、`moveTaskToFront`、非公開API、アクセシビリティ、ダミーオーバーレイ、Full Screen Intentの濫用は使わない。拒否時は通知の `PendingIntent` でユーザーが明示的に開く。TS10/K706のOEM許可は実機で確認するまで成功と主張しない。
+- **復帰経路：** フルブートは `BOOT_COMPLETED`、プロセス生存中のACC復帰は `DiPlaySessionService` の動的 `ACTION_SCREEN_ON` で処理する。`ACTION_SCREEN_ON` はmanifest登録できない。SCREEN_ONはセッションが生きている場合の再表示だけで、切れている場合の再接続はlauncher再起動/USB attachに委ねる。プロセスがACC OFFで死亡した場合、ACC ONを検知するブロードキャストはなく、BOOT_COMPLETED/USB attach/ランチャー起動まで自動表示できない。
+- **通知フォールバック：** 背景起点（BOOT/SCREEN_ON/AUTO_CONNECT/SESSION）の最終失敗時で、既存セッションがある場合だけ `diplay_auto_display` を出す。セッションなし・停止中は通知を出さず、既存の起動通知/画面に委ねる。ホスト前面確認・セッション終了・切断・設定OFF・内部遷移・明示的なアプリ離脱・車両起動で取り下げる。通知は `SHOW_CARPLAY` を直接開き、プロセス内トークンに依存しない。
+
 ## 開発・証拠
 
 - **固定ベース：** PR #45はfork mainを基準とし、上流差分を一括で取り込まない。EX-08の元 `source_review_state` は出典、現在のdispositionは審査結果。`NEED_EVIDENCE` は合格ではない。候補ごとに必要な挙動・テスト・権限を判断する。

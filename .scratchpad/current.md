@@ -1,17 +1,13 @@
-# 現在の状況 — 自動接続信頼性修正 PR #82（2026-11-20）
+# 現在の状況 — 自動接続と自動前面表示 PR #82
 
-- 対象：[PR #82](https://github.com/choko510/DiPlay/pull/82) / `fix/auto-connect-reliability`。base `main` `04c8818`、Draft・未マージ。
-- `AutoConnectCoordinator` で「DiPlayを開いたときに接続」の要求・重複排除・権限待機・上限付き再試行・明示的切断の抑制を一元化。`initialLaunch` の一回限り判定を廃止し、Activity再生成/`onNewIntent`/権限復帰で同じ起動キーを再利用する。
-- レビューで指摘されたP1を修正：再試行上限/権限拒否は新しい起動キーでリセット、通知権限・Bluetooth権限ダイアログ中のActivity再生成でもtransport/世代/iPhone選択待ちを保持、自動接続OFF時の既存ホスト再試行を実行時に取消、初回iPhone選択後も自動要求世代を維持、OS設定で権限付与後の再起動でブロックを解除。
-- 追加で、権限ダイアログ待機は20秒で失効させず、`startActivity`成功後は同一起動キーの二重起動を抑止。USB/手動開始は自動セッションの復旧抑制を解除。再試行は元要求のtransportを使い、USB自動起動中は無線再試行しない。
-- 再レビューP1を追加修正：`onNewIntent`は新しいユーザー起動/BOOT/USB通知で終端状態（BLOCKED/EXHAUSTED）のときだけ新しい起動キーを発行し、内部設定遷移や再配送では維持。iPhone選択待ちを`WAITING_FOR_USER`として独立させ、Activity再生成後に選択ダイアログを復元。ホストの作成・セッション成立/終了・起動失敗をCoordinatorへ直接通知し、ホームのポーリング依存を解消。
-- 3回目レビュー対応：選択キャンセル済みキーを記録して同じキーの再評価を拒否し、ランチャーからの新規起動だけ新しいキーで再開。iPhone選択の「別のiPhoneをペアリング」は要求を終了せず、設定から戻ると一覧を再取得して選択画面を復元。USB/手動への所有権移行では自動接続世代を無効化し、ホスト側もUSB Intentで古い世代を破棄。プロセス死亡で残った権限待ち世代は、自動接続設定がONなら新しい要求として復旧。セッション未成立のホスト終了も起動失敗として通知。
-- 4回目レビュー対応：`onResume()`前に届いた古い権限結果を検出し、古い要求を再実行せず`onResume()`で新しい起動キーの要求として復旧。ホストは自動接続世代が現在の`STARTING`要求と一致しない限り起動せず、`onNewIntent`の古い世代も既存ホストを終了させない。セッション未成立のホスト終了判定を`hasSession()`ではなく実際のAirPlayセッション有無で行い、Controllerだけが残る状態も起動失敗として処理。
-- `BOOT_COMPLETED` は起動前に通知を用意し、Activity起動後に取消すフォールバックへ変更。Android/OEMが例外なくActivity起動を拒否してもユーザー操作を残す。
-- 自動開始セッションに限り、自動接続OFF・ユーザー切断・必須権限拒否・試行上限で `CarPlayHostActivity.reconnectAfterLoss()` を抑制。手動/USBセッションの既存復旧は維持。
-- Bluetooth監視・自動ペアリング・自動接続は追加していない。手動iPhone選択と既存RFCOMM経路は不変。
-- ローカル確認：shared unit **756/756 PASS**、common unit **460/460 PASS**、mobile/automotive lint・Debug build・Benchmark build PASS。
-- **未検証：** TS10/K706（Android 10）実機のBOOT起動制限・通知タップ、Android 13+通知権限、Bluetooth/無線権限拒否、Activity再生成、USB+無線競合、実CarPlay接続。モック成功を実機接続成功と扱わない。
-- **CI未実行：** `workflow_dispatch` は `HTTP 422: Actions has been disabled for this repository` で拒否。API上は `enabled=true` / workflow activeだが外部制約。ローカルCI相当はPASS済み。
-
-次の作業は [backlog.md](backlog.md)、壊してはいけない仕様は [decisions.md](decisions.md) を参照。
+- 対象：[PR #82](https://github.com/choko510/DiPlay/pull/82) / `fix/auto-connect-reliability`。base `main`、Draft・未マージ。
+- 自動接続の要求・重複排除・権限待機・上限付き再試行・明示的切断の抑制は `AutoConnectCoordinator` のまま。表示だけを `AutoDisplayCoordinator`（純粋状態機械）と `AutoDisplayDispatcher`（main Handler/Activity起動）に分離し、接続・Controller・AirPlay・USB/Bluetoothへ触れない。
+- 既存セッションは `SHOW_CARPLAY`（`singleTask` + `NEW_TASK|SINGLE_TOP`）で同一 `CarPlayHostActivity` を前面化。`OPEN_CARPLAY` を使わないためSplit/DSP/レイアウトを変更しない。表示世代はディスパッチャが発行し、ホストの `onResume`/`onWindowFocusChanged`/Surface初フレームで確認する。Activity確認と映像到着を別々に記録する。
+- 安定化は1/2/4/8秒、最大5回・20秒。Activity確認後は再試行を止め、pauseで再開。映像確認後2秒以内のpauseはランチャー奪取として再試行し、2秒以上安定した後のpauseは再表示しない。stale generation、セッション終了、切断、設定OFF、内部遷移、外部Settings画面（表示要求がある場合のみ）、ユーザー離脱、画面OFFで抑制。USB/手動OPENは実行中の自動表示要求をSUPERSEDEDで取り消す。車両起動/新規ユーザー起動でリセット。
+- 設定#3 `auto_show_carplay`（既定ON）を追加。既存の#1（車起動）#2（自動接続）は変更せず、#2がONのときだけ有効。日本語/英語の文言と通知チャンネルを追加。
+- BOOTは既存の通知フォールバックを維持。自動表示が最終的に失敗し、既存セッションがある場合（BOOT/SCREEN_ON/AUTO_CONNECT/SESSION）は `diplay_auto_display` 通知から `SHOW_CARPLAY` を直接開く。セッションがない接続失敗では既存の起動通知/画面に委ね、壊れたホストを開かない。`SYSTEM_ALERT_WINDOW`/`moveTaskToFront`/非公開API/アクセシビリティは不使用。
+- ACC復帰は `DiPlaySessionService` 存続中の動的 `ACTION_SCREEN_ON/OFF` 受信で処理。`SCREEN_ON` はmanifest登録不可。セッションが生きている場合の再表示のみで、切れている場合の再接続はlauncher再起動/USB attachに委ねる。プロセスがACC OFFで死亡した場合はACC ONを検知できず、BOOT_COMPLETED/USB attachのみ。TS10/K706の実機挙動は未検証。
+- 設定#3 OFFでも既存の接続確立は `CarPlayHostActivity` の初回起動を必要とするため、自動接続時の初回ホスト起動は前面に出る。OFFで抑制するのは既存セッションの再表示・自動再前面化・再試行。ヘッドレス接続は未実装（今回の範囲外）。
+- ローカル確認：common unit **497/497 PASS**、shared unit **756/756 PASS**、mobile/automotive lint（0 errors、各4件の既存warningのみ）、mobile/automotive `assembleDebug` PASS。Benchmarkモジュールなし。CIはpush後に `Android checks`（`pull_request synchronize`）で確認する。
+- **未検証：** TS10/K706（Android 10）実機で車両起動後の自動前面表示、OEMランチャーによる奪取、BAL拒否時の通知、設定#3の移行/OFF、明示的切断/設定画面/アプリ切替後の非表示、ACC OFF→ON（プロセス生存/キル）、Android 13+通知権限。RobolectricのActivity生成を実機の前面表示成功と扱わない。
+- 実機確認・残課題は [backlog.md](backlog.md)、設計契約は [decisions.md](decisions.md)。

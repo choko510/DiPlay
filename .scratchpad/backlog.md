@@ -2,6 +2,8 @@
 
 ## P0 — 受入れを止めているもの
 
+- [ ] PR #82: TS10/K706（Android 10）実機で、車両起動→自動接続→既存 `CarPlayHostActivity` の自動前面表示を確認する。OEMランチャーが直後に奪うケース、BAL拒否で `startActivity` が無言失敗するケース、通知フォールバック、設定#3 ON/OFF、明示的切断・設定画面・アプリ切替後に再表示しないこと、映像到着の有無、Split/DSP併用をログと画面で確認する。RobolectricのActivity生成を前面表示成功と扱わない。
+- [ ] PR #82: ACC OFF→ON復帰（`DiPlaySessionService` 生存/プロセス死亡の両方）、画面OFF→ON、iPhone既接続、BOOT_COMPLETED、USB attachの各経路で自動表示の抑制/再開が設計どおりか確認する。プロセス死亡後のACC ONは検知不能であることを受入れ条件に明記する。
 - [ ] PR #82: TS10/K706（Android 10）でBOOT_COMPLETEDのActivity起動可否と通知フォールバック、Android 13+通知権限、Bluetooth/無線権限拒否、Activity再生成、USB+無線の競合、明示的切断後の非再接続を実機確認。Robolectric成功を実機接続成功と扱わない。
 - [ ] PR #82: 自動開始セッションのホスト復旧抑制と、手動/USBセッションの既存バックオフ再試行が実機ログで期待どおり分離されることを確認。
 

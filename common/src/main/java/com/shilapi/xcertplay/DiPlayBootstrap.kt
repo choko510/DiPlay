@@ -62,4 +62,10 @@ internal object DiPlayPreferences {
     fun saveAutoConnect(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean("auto_connect", value).apply()
     }
+
+    // Default on: existing auto-connect users receive the display fix without another migration step.
+    fun autoShowCarPlay(context: Context) = prefs(context).getBoolean("auto_show_carplay", true)
+    fun saveAutoShowCarPlay(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean("auto_show_carplay", value).apply()
+    }
 }

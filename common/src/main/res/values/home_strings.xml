@@ -59,6 +59,8 @@
     <string name="ui_connect_on_open_description">前回の接続方法と選択したiPhoneを使います。</string>
     <string name="ui_start_with_car">車の起動時に開く</string>
     <string name="ui_start_with_car_description">利用できるかどうかは、車載機の起動設定によります。</string>
+    <string name="ui_show_carplay_on_auto">自動接続時にCarPlay画面を最前面に表示する</string>
+    <string name="ui_show_carplay_on_auto_description">自動接続がONのときに有効です。車の起動時に自動接続したCarPlay画面や、画面復帰時に接続中のCarPlay画面を最前面に表示します。車載機やAndroidの制限で前面に表示できない場合は通知から開けます。</string>
     <string name="ui_iphone_usb_autolaunch_title">USB接続時に自動起動</string>
     <string name="ui_iphone_usb_autolaunch_description">iPhoneをUSB接続すると、DiPlayを開いて有線CarPlayに自動接続します。初回はUSBアクセスの許可が必要な場合があります。</string>
     <string name="ui_iphone_usb_autolaunch_confirmation_title">USB自動起動を有効にしますか？</string>
@@ -186,4 +188,11 @@
     <string name="ui_close">閉じる</string>
     <string name="ui_app_settings">アプリの設定</string>
     <string name="ui_open_settings_from_car">車載機の設定アプリからこの設定を開いてください。</string>
+    <string name="ui_carplay_launch_failed">CarPlay画面を開けませんでした。もう一度お試しください。</string>
+    <string name="ui_auto_display_notification_channel">自動表示</string>
+    <string name="ui_auto_display_notification_title">CarPlay画面を開く</string>
+    <string name="ui_auto_display_notification_body">自動で前面に表示できませんでした。タップして開きます。</string>
+    <string name="ui_boot_auto_start_notification_channel">車の起動時の自動起動</string>
+    <string name="ui_boot_auto_start_notification_title">DiPlayを開く準備ができました</string>
+    <string name="ui_boot_auto_start_notification_body">タップしてDiPlayを開き、CarPlayに接続します。</string>
 </resources>

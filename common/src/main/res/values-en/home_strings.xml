@@ -60,6 +60,8 @@
     <string name="ui_connect_on_open_description">Use your last connection type and selected iPhone.</string>
     <string name="ui_start_with_car">Open after the car starts</string>
     <string name="ui_start_with_car_description">Availability depends on your head unit’s startup settings.</string>
+    <string name="ui_show_carplay_on_auto">Show CarPlay in front when auto-connecting</string>
+    <string name="ui_show_carplay_on_auto_description">Works when auto-connect is on. Brings the auto-connected CarPlay screen to the front at car start, and the connected CarPlay screen when the display wakes. If the head unit or Android blocks it, use the notification to open CarPlay.</string>
     <string name="ui_iphone_usb_autolaunch_title">Auto-open on iPhone USB connection</string>
     <string name="ui_iphone_usb_autolaunch_description">Open DiPlay and start wired CarPlay when an iPhone is plugged in. Android may ask for USB access the first time.</string>
     <string name="ui_iphone_usb_autolaunch_confirmation_title">Enable USB auto-launch?</string>
@@ -187,4 +189,11 @@
     <string name="ui_close">Close</string>
     <string name="ui_app_settings">App settings</string>
     <string name="ui_open_settings_from_car">Open this setting from your car’s Settings app.</string>
+    <string name="ui_carplay_launch_failed">Could not open CarPlay. Try again.</string>
+    <string name="ui_auto_display_notification_channel">Automatic display</string>
+    <string name="ui_auto_display_notification_title">Open the CarPlay screen</string>
+    <string name="ui_auto_display_notification_body">CarPlay could not be brought to the front automatically. Tap to open it.</string>
+    <string name="ui_boot_auto_start_notification_channel">Startup auto-launch</string>
+    <string name="ui_boot_auto_start_notification_title">DiPlay is ready to open</string>
+    <string name="ui_boot_auto_start_notification_body">Tap to open DiPlay and connect CarPlay.</string>
 </resources>

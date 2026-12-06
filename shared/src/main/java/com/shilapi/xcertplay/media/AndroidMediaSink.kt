@@ -1618,6 +1618,7 @@ internal class AudioRenderer(
     init {
         if (reportsDspApplyStatus) {
             dspConfigProvider.claimRendererApplyStatusOwner(rendererOwnerToken)
+            dspConfigProvider.claimSpeedCompensationTelemetryOwner(rendererOwnerToken)
             speedCompensationSubscription = dspConfigProvider.addSpeedCompensationListener { config ->
                 latestSpeedCompensation = config
             }
@@ -1827,7 +1828,7 @@ internal class AudioRenderer(
         activePipeline?.invalidateHotUpdateContext()
         speedCompensationSubscription?.close()
         speedCompensationSubscription = null
-        if (reportsDspApplyStatus) dspConfigProvider.clearSpeedCompensationApplied()
+        if (reportsDspApplyStatus) dspConfigProvider.clearSpeedCompensationApplied(rendererOwnerToken)
         failPendingHotApply()
         lifecycle.close(thread) { queue.clear() }
     }
@@ -4023,7 +4024,7 @@ internal class AudioRenderer(
 
     private fun clearSpeedVolumeAppliedTelemetry() {
         if (!reportsDspApplyStatus) return
-        runCatching { dspConfigProvider.clearSpeedCompensationApplied() }
+        runCatching { dspConfigProvider.clearSpeedCompensationApplied(rendererOwnerToken) }
     }
 
     private fun reportSpeedVolumeApplied(pipeline: DspPcmPipeline) {
@@ -4035,7 +4036,7 @@ internal class AudioRenderer(
         val current = pipeline.speedVolumeCurrentGain()
         val target = pipeline.speedVolumeTargetGain()
         if (sequence == 0L && current >= 1.0 && target >= 1.0) return
-        dspConfigProvider.reportSpeedCompensationApplied(sequence, current, target)
+        dspConfigProvider.reportSpeedCompensationApplied(rendererOwnerToken, sequence, current, target)
     }
 
     private fun acknowledgeHotApply(pipeline: DspPcmPipeline) {

@@ -1,13 +1,14 @@
 package com.shilapi.xcertplay.dsp
 
-import android.content.Context
 import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.edit
+import com.shilapi.xcertplay.DiPlaySessionService
 import com.shilapi.xcertplay.media.dsp.DspImpulseResponse
 import com.shilapi.xcertplay.media.dsp.DspCabinMeasurementCsv
 import com.shilapi.xcertplay.media.dsp.DspCabinMeasurementParseResult
@@ -87,6 +88,9 @@ internal class DspProfileRuntime private constructor(
             context = applicationContext,
             publishConfig = { config -> runtimeConfig.updateSpeedCompensation(config) },
             dspEnabledProvider = { isDspEnabled() },
+            onSpeedLocationActiveChanged = { active ->
+                DiPlaySessionService.syncSpeedLocation(active)
+            },
         )
     }
 
@@ -721,6 +725,10 @@ internal class DspProfileRuntime private constructor(
         private const val DEFAULT_PROFILE_ID = "flat"
         private val CUSTOM_PROFILE_IDS = setOf("custom1", "custom2")
         @Volatile private var instance: DspProfileRuntime? = null
+
+        fun isEnabled(context: Context): Boolean =
+            context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_DSP_ENABLED, false)
 
         fun get(context: Context): DspProfileRuntime = instance ?: synchronized(this) {
             instance ?: DspProfileRuntime(context).also { instance = it }

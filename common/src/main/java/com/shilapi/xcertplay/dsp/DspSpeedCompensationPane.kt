@@ -305,9 +305,10 @@ internal fun requestedSpeedReleaseDb(
 ): Double {
     if (!settings.active) return 0.0
     val stopAttenuationDb = settings.curve.maxVolumeDb
-    // No usable speed (waiting, stale, or source blocked) releases to the manual volume.
-    if (!state.testMode && state.sourceBlocked) return stopAttenuationDb
-    val speed = state.speedKmh ?: return stopAttenuationDb
+    // No usable speed (waiting, stale, or source blocked) targets the stopped-vehicle floor.
+    // Releasing to manual volume here would turn a GPS loss into an unintended boost.
+    if (!state.testMode && state.sourceBlocked) return 0.0
+    val speed = state.speedKmh ?: return 0.0
     if (state.stopped) return 0.0
     return settings.curve.volumeDbAt(speed).coerceIn(0.0, stopAttenuationDb)
 }

@@ -88,7 +88,7 @@ class DspSpeedCompensationRuntimeTest {
         assertTrue(runtime.status().running)
         assertEquals(1, source.startCount)
         assertNull(runtime.status().state.speedKmh)
-        assertEquals("enabling starts at the manual volume", 0.0, published.last().attenuationDb, 1e-9)
+        assertEquals("an active layer starts at the stopped baseline", 4.0, published.last().attenuationDb, 1e-9)
 
         drive(0.0, ticks = 20)
         assertEquals(4.0, published.last().attenuationDb, 0.02)
@@ -115,54 +115,75 @@ class DspSpeedCompensationRuntimeTest {
     }
 
     @Test
-    fun gpsLossReleasesToUnityInsteadOfHoldingAStaleSpeed() {
+    fun gpsLossHoldsThenReturnsToTheStoppedBaseline() {
         createRuntime()
         enableStandard()
         runtime.attachHost()
-        drive(100.0, ticks = 25)
+        drive(100.0, ticks = 60)
         assertEquals(0.5, published.last().attenuationDb, 0.03)
         tick(60)
         assertTrue(runtime.status().state.stale)
-        assertEquals(0.0, published.last().attenuationDb, 1e-9)
+        assertEquals(4.0, published.last().attenuationDb, 0.02)
         assertVolumeOnly()
     }
 
     @Test
-    fun disabledProviderReleasesImmediately() {
+    fun disabledProviderHoldsThenReturnsToTheStoppedBaseline() {
         createRuntime()
         enableStandard()
         runtime.attachHost()
-        drive(100.0, ticks = 25)
+        drive(100.0, ticks = 60)
         val before = published.last().attenuationDb
         source.overrideState = SpeedGpsState.PROVIDER_DISABLED
         tick()
-        assertTrue(published.last().attenuationDb < before)
-        tick(40)
-        assertEquals(0.0, published.last().attenuationDb, 1e-9)
+        assertEquals(before, published.last().attenuationDb, 1e-9)
+        tick(60)
+        assertEquals(4.0, published.last().attenuationDb, 0.02)
         assertVolumeOnly()
     }
 
     @Test
-    fun permissionLossReleasesTheOldSpeedAndRecoveryNeedsAFreshFix() {
+    fun permissionLossFadesToTheBaselineAndRecoveryNeedsAFreshFix() {
         createRuntime()
         enableStandard()
         runtime.attachHost()
-        drive(100.0, ticks = 25)
+        drive(100.0, ticks = 60)
         assertEquals(0.5, published.last().attenuationDb, 0.03)
 
         source.overrideState = SpeedGpsState.PERMISSION_DENIED
-        tick(40)
-        assertEquals(0.0, published.last().attenuationDb, 1e-9)
+        tick(55)
+        assertEquals(4.0, published.last().attenuationDb, 0.02)
 
         // Restoring permission must not replay the speed from before the loss.
         source.overrideState = null
         tick(20)
         assertNull(runtime.status().state.speedKmh)
-        assertEquals(0.0, published.last().attenuationDb, 1e-9)
+        assertEquals(4.0, published.last().attenuationDb, 0.02)
 
         drive(0.0, ticks = 20)
         assertEquals(4.0, published.last().attenuationDb, 0.02)
         assertVolumeOnly()
+    }
+
+    @Test
+    fun permissionRevocationWithoutAProviderCallbackReturnsToTheStoppedBaseline() {
+        createRuntime()
+        enableStandard()
+        runtime.attachHost()
+        drive(100.0, ticks = 60)
+        assertEquals(0.5, published.last().attenuationDb, 0.03)
+
+        shadowOf(context).denyPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        tick()
+        assertEquals(SpeedGpsState.PERMISSION_DENIED, runtime.status().state.gpsState)
+        tick(55)
+        assertEquals("revocation uses the stopped baseline", 4.0, published.last().attenuationDb, 0.02)
+        assertTrue(source.isStopped)
+
+        shadowOf(context).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        tick(2)
+        assertNull("the old speed must not be replayed", runtime.status().state.speedKmh)
+        assertEquals(4.0, published.last().attenuationDb, 0.02)
     }
 
     @Test
@@ -177,7 +198,7 @@ class DspSpeedCompensationRuntimeTest {
         assertTrue(runtime.status().running)
         assertEquals("a permanently denied source is not subscribed", 0, source.startCount)
         assertEquals(SpeedGpsState.PERMISSION_DENIED, runtime.status().gpsState)
-        assertEquals("permission loss releases to the manual volume", 0.0, published.last().attenuationDb, 1e-9)
+        assertEquals("permission loss uses the stopped baseline", 4.0, published.last().attenuationDb, 1e-9)
 
         shadowOf(context).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
         source.overrideState = null
@@ -198,7 +219,7 @@ class DspSpeedCompensationRuntimeTest {
         assertEquals(2.0, published.last().attenuationDb, 0.03)
 
         runtime.updateSettings(settings.copy(masterEnabled = false))
-        tick(20)
+        tick(50)
         assertFalse(runtime.status().running)
         assertEquals(0.0, published.last().attenuationDb, 1e-9)
 
@@ -207,8 +228,11 @@ class DspSpeedCompensationRuntimeTest {
         tick(25)
         runtime.detachHost()
         tick(2)
-        assertFalse(runtime.status().running)
+        assertTrue("the detached fade tail keeps ticking", runtime.status().running)
         assertTrue(source.isStopped)
+        assertTrue(published.last().attenuationDb > 1.0)
+        tick(45)
+        assertFalse(runtime.status().running)
         assertEquals(0.0, published.last().attenuationDb, 1e-9)
         assertVolumeOnly()
     }
@@ -235,7 +259,7 @@ class DspSpeedCompensationRuntimeTest {
         tick(10)
         assertEquals("one initial attempt and one retry per second", 3, source.startCount)
         assertEquals(SpeedGpsState.PROVIDER_DISABLED, runtime.status().gpsState)
-        assertEquals(0.0, published.last().attenuationDb, 1e-9)
+        assertEquals(4.0, published.last().attenuationDb, 1e-9)
 
         source.failStart = false
         tick(5)

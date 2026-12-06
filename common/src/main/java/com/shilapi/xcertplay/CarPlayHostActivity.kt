@@ -5048,7 +5048,9 @@ class CarPlayHostActivity : ComponentActivity() {
         localViewportSize = currentCarPlayViewportSize() ?: size
         val locationProvider: Iap2LocationProvider? =
             if (config.locationReportingEnabled) {
-                AndroidCarPlayLocationProvider(this)
+                AndroidCarPlayLocationProvider(this) { active ->
+                    DiPlaySessionService.syncCarPlayLocation(active)
+                }
             } else {
                 null
             }
@@ -5125,6 +5127,7 @@ class CarPlayHostActivity : ComponentActivity() {
             backgroundStopAction(),
         )
         localViewportSize?.takeIf { canScaleCarPlayLocally() }?.let(::applyLocalCarPlayBounds)
+        DiPlaySessionService.setCarPlayLocationReporting(locationProvider != null)
         try {
             startForegroundService(Intent(this, DiPlaySessionService::class.java))
             next.start()

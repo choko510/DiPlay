@@ -51,6 +51,7 @@ class SpeedCompensationControllerTest {
         val state = harness.controller.state()
         assertTrue(state.gains.isNeutral)
         assertEquals(0.0, state.gains.volumeDb, 0.0)
+        assertEquals(0.0, state.attenuationDb, 0.0)
         harness.controller.stop()
     }
 
@@ -59,8 +60,9 @@ class SpeedCompensationControllerTest {
         val harness = newHarness()
         harness.enableStandard()
         harness.drive(60.0, ticks = 40)
-        val gains = harness.controller.state().gains
-        assertEquals(2.0, gains.volumeDb, 0.02)
+        val state = harness.controller.state()
+        assertEquals(2.0, state.gains.volumeDb, 0.02)
+        assertEquals(2.0, state.attenuationDb, 0.02)
         assertTrue(harness.published.all { it.gains.volumeDb in 0.0..4.0 })
 
         val countAtRest = harness.published.size
@@ -74,11 +76,12 @@ class SpeedCompensationControllerTest {
         val harness = newHarness()
         harness.enableStandard()
         harness.drive(0.0, ticks = 40)
+        assertEquals(4.0, harness.controller.state().attenuationDb, 0.02)
         assertEquals(0.0, harness.controller.state().gains.volumeDb, 0.02)
 
         harness.drive(120.0, ticks = 40)
+        assertEquals(0.0, harness.controller.state().attenuationDb, 0.02)
         assertEquals(4.0, harness.controller.state().gains.volumeDb, 0.02)
-        assertEquals(0.0, attenuationDb(harness.controller.state()), 0.02)
         harness.controller.stop()
     }
 
@@ -112,14 +115,14 @@ class SpeedCompensationControllerTest {
         val harness = newHarness()
         harness.enableStandard()
         harness.drive(0.0, ticks = 30)
-        assertEquals(0.0, harness.controller.state().gains.volumeDb, 0.02)
+        assertEquals(4.0, harness.controller.state().attenuationDb, 0.02)
 
         harness.drive(100.0, ticks = 15)
         assertTrue(harness.controller.state().gains.volumeDb in 0.0..3.5)
         harness.drive(0.0, ticks = 15)
         assertTrue(harness.controller.state().gains.volumeDb in 0.0..3.5)
         harness.drive(0.0, ticks = 40)
-        assertEquals(0.0, harness.controller.state().gains.volumeDb, 0.02)
+        assertEquals(4.0, harness.controller.state().attenuationDb, 0.02)
         harness.controller.stop()
     }
 
@@ -128,13 +131,13 @@ class SpeedCompensationControllerTest {
         val harness = newHarness()
         harness.enableStandard()
         harness.drive(60.0, ticks = 40)
-        val gains = harness.controller.state().gains
+        val state = harness.controller.state()
         val published = harness.published.size
         val settings = harness.controller.currentSettings()
 
         repeat(20) { harness.controller.updateSettings(settings) }
 
-        assertEquals(gains, harness.controller.state().gains)
+        assertEquals(state, harness.controller.state())
         assertEquals(published, harness.published.size)
         harness.controller.stop()
     }
@@ -142,40 +145,134 @@ class SpeedCompensationControllerTest {
     @Test
     fun enablingStartsFromUnityAndFadesTheStoppedAttenuationIn() {
         val harness = newHarness()
+        assertEquals(0.0, harness.controller.state().attenuationDb, 1e-9)
         harness.enableStandard()
-        val initial = harness.controller.state().gains
-        assertEquals(4.0, initial.volumeDb, 1e-9)
-        assertEquals(0.0, attenuationDb(harness.controller.state()), 1e-9)
+        assertEquals(0.0, harness.controller.state().attenuationDb, 1e-9)
 
         harness.drive(0.0, ticks = 40)
         val stopped = harness.controller.state()
+        assertEquals(4.0, stopped.attenuationDb, 0.02)
         assertEquals(0.0, stopped.gains.volumeDb, 0.02)
-        assertEquals(4.0, attenuationDb(stopped), 0.02)
         harness.controller.stop()
     }
 
     @Test
-    fun staleGpsReleasesToUnityAndRecoveryDoesNotJump() {
+    fun initialActiveStateUsesTheStoppedBaselineWithoutAFreshFix() {
+        val harness = Harness(second)
+        harness.controller.updateSettings(
+            SpeedCompensationSettings(masterEnabled = true, preset = SpeedCompensationPreset.STANDARD),
+        )
+        harness.controller.start()
+        val state = harness.controller.state()
+        assertTrue(state.stale)
+        assertNull(state.speedKmh)
+        assertEquals(4.0, state.attenuationDb, 1e-9)
+        assertEquals(0.0, state.gains.volumeDb, 1e-9)
+        harness.coast(ticks = 20)
+        assertEquals(4.0, harness.controller.state().attenuationDb, 1e-9)
+        harness.controller.stop()
+    }
+
+    @Test
+    fun staleGpsHoldsThenReturnsToStoppedBaselineNeverToUnity() {
         val harness = newHarness()
         harness.enableStandard()
         harness.drive(100.0, ticks = 40)
-        assertEquals(3.5, harness.controller.state().gains.volumeDb, 0.02)
+        assertEquals(0.5, harness.controller.state().attenuationDb, 0.02)
 
+        // The estimator's 2.5 s staleness timeout itself is the hold; the last gain must remain.
+        harness.coast(ticks = 12)
+        assertEquals(0.5, harness.controller.state().attenuationDb, 0.02)
+
+        harness.coast(ticks = 8)
+        val holding = harness.controller.state()
+        assertTrue(holding.stale)
+        assertNull(holding.speedKmh)
+        assertEquals(0.5, holding.attenuationDb, 0.02)
+
+        val before = harness.controller.state().attenuationDb
         harness.coast(ticks = 20)
-        val faded = harness.controller.state()
-        assertTrue(faded.stale)
-        assertNull(faded.speedKmh)
-        assertTrue("stale GPS must release attenuation", faded.gains.volumeDb > 3.5)
-        assertEquals(4.0, faded.gains.volumeDb, 0.05)
-        assertEquals(0.0, attenuationDb(faded), 0.05)
+        val fading = harness.controller.state()
+        assertTrue("GPS loss must only lower the released boost", fading.attenuationDb >= before)
+        assertTrue("the fade must be gradual", fading.attenuationDb < 4.0)
+
+        harness.coast(ticks = 40)
+        val floor = harness.controller.state()
+        assertEquals(4.0, floor.attenuationDb, 0.02)
+        assertEquals(0.0, floor.gains.volumeDb, 0.02)
+        assertTrue(harness.controller.state().recoveringFromGpsLoss)
+        harness.controller.stop()
+    }
+
+    @Test
+    fun smoothingUsesThePointFourFiveSecondTimeConstantWhenTheRateLimitIsNotBinding() {
+        val curve = SpeedCompensationCurve(
+            listOf(
+                SpeedCurvePoint(0.0, 0.0),
+                SpeedCurvePoint(120.0, 0.5),
+            ),
+        )
+        val settings = SpeedCompensationSettings(
+            masterEnabled = true,
+            preset = SpeedCompensationPreset.CUSTOM,
+            customCurve = curve,
+        )
+        val controller = SpeedCompensationController(initialSettings = settings)
+        controller.start()
+        assertEquals(0.5, controller.state().attenuationDb, 1e-9)
+        controller.setTestSpeed(120.0)
+        controller.tick(second)
+        controller.tick(second + 450_000_000L)
+        // The 1.5 dB/s release limit is 0.675 dB here, so the exponential is not clipped.
+        assertEquals(0.5 * kotlin.math.exp(-1.0), controller.state().attenuationDb, 0.004)
+        controller.stop()
+    }
+
+    @Test
+    fun suspendingTheHostReleasesToUnityWithoutSnappingAndReattachFadesBack() {
+        val harness = newHarness()
+        harness.enableStandard()
+        harness.drive(100.0, ticks = 30)
+        val before = harness.controller.state().attenuationDb
+        assertTrue(before < 1.0)
+
+        harness.controller.setSuspended(true)
+        harness.coast(ticks = 1)
+        val first = harness.controller.state().attenuationDb
+        assertTrue("suspension must be gradual", first < before)
+        assertTrue(before - first < 0.2)
+
+        harness.coast(ticks = 40)
+        assertEquals(0.0, harness.controller.state().attenuationDb, 1e-6)
+        harness.controller.setSuspended(false)
+        harness.coast(ticks = 1)
+        assertTrue("reattach must fade toward the stopped baseline", harness.controller.state().attenuationDb > 0.0)
+        assertTrue(harness.controller.state().attenuationDb < 0.2)
+        harness.controller.stop()
+    }
+
+    @Test
+    fun freshFixAfterGpsLossReleasesAtTheSlowRate() {
+        val harness = newHarness()
+        harness.enableStandard()
+        harness.drive(100.0, ticks = 40)
+        harness.coast(ticks = 60)
+        assertTrue(harness.controller.state().attenuationDb > 3.9)
 
         harness.controller.onFix(SpeedFix(100.0, harness.now, SpeedFixSource.GPS))
         harness.now += 200_000_000L
         harness.controller.tick(harness.now)
-        val recovering = harness.controller.state()
-        assertFalse(recovering.stale)
-        assertTrue(recovering.gains.volumeDb < 4.0)
-        assertTrue(recovering.gains.volumeDb > 3.5)
+        val first = harness.controller.state()
+        assertFalse(first.stale)
+        assertTrue(first.attenuationDb > 3.8)
+
+        harness.drive(100.0, ticks = 30)
+        val afterSixSeconds = harness.controller.state()
+        assertTrue("recovery must not snap to the new gain", afterSixSeconds.attenuationDb > 0.15)
+        assertTrue(afterSixSeconds.attenuationDb < 1.0)
+
+        harness.drive(100.0, ticks = 40)
+        assertEquals(0.5, harness.controller.state().attenuationDb, 0.05)
         harness.controller.stop()
     }
 
@@ -184,24 +281,60 @@ class SpeedCompensationControllerTest {
         val harness = newHarness()
         harness.enableStandard()
         harness.drive(100.0, ticks = 30)
-        assertTrue(harness.controller.state().gains.volumeDb > 2.0)
+        assertEquals(0.5, harness.controller.state().attenuationDb, 0.02)
 
         harness.controller.onGpsStatus(SpeedSourceStatus(SpeedGpsState.PROVIDER_DISABLED))
         val blocked = harness.controller.state()
         assertTrue(blocked.stale)
         assertNull(blocked.speedKmh)
-        assertTrue("provider disable must release compensation", blocked.gains.volumeDb > 2.0)
+        assertEquals(0.5, blocked.attenuationDb, 0.02)
 
         harness.controller.onFix(SpeedFix(100.0, harness.now, SpeedFixSource.GPS))
         harness.coast(ticks = 10)
         assertNull(harness.controller.state().speedKmh)
+        assertTrue(harness.controller.state().attenuationDb >= 0.5)
 
         harness.controller.onGpsStatus(SpeedSourceStatus(SpeedGpsState.WAITING_FIX))
         harness.controller.onFix(SpeedFix(100.0, harness.now, SpeedFixSource.GPS))
         harness.now += 200_000_000L
         harness.controller.tick(harness.now)
         assertFalse(harness.controller.state().stale)
-        assertTrue(harness.controller.state().gains.volumeDb < 4.0)
+        assertTrue(harness.controller.state().attenuationDb < 4.0)
+        harness.controller.stop()
+    }
+
+    @Test
+    fun explicitOffReleasesToUnitySlowly() {
+        val harness = newHarness()
+        harness.enableStandard()
+        harness.drive(100.0, ticks = 40)
+        assertEquals(0.5, harness.controller.state().attenuationDb, 0.02)
+
+        harness.controller.updateSettings(SpeedCompensationSettings())
+        harness.coast(ticks = 2)
+        val early = harness.controller.state()
+        assertTrue("OFF must not snap to unity", early.attenuationDb > 0.0)
+        assertTrue(early.attenuationDb <= 0.5)
+
+        harness.coast(ticks = 40)
+        assertEquals(0.0, harness.controller.state().attenuationDb, 1e-9)
+        assertEquals(0.0, harness.controller.state().gains.volumeDb, 1e-9)
+        harness.controller.stop()
+    }
+
+    @Test
+    fun presetWideningAndNarrowingNeverJumpAtTheNativeTarget() {
+        val harness = newHarness()
+        harness.enableStandard()
+        harness.drive(60.0, ticks = 40)
+        val before = harness.controller.state().attenuationDb
+        harness.controller.updateSettings(
+            SpeedCompensationSettings(masterEnabled = true, preset = SpeedCompensationPreset.STRONG),
+        )
+        harness.now += 200_000_000L
+        harness.controller.tick(harness.now)
+        val after = harness.controller.state().attenuationDb
+        assertTrue("a preset change must be smoothed", kotlin.math.abs(after - before) <= 0.31)
         harness.controller.stop()
     }
 
@@ -214,6 +347,7 @@ class SpeedCompensationControllerTest {
         val simulated = harness.controller.state()
         assertTrue(simulated.testMode)
         assertFalse(simulated.stale)
+        assertEquals(0.5, simulated.attenuationDb, 0.02)
         assertEquals(3.5, simulated.gains.volumeDb, 0.02)
 
         harness.controller.setTestSpeed(null)
@@ -222,11 +356,11 @@ class SpeedCompensationControllerTest {
         assertTrue(released.stale)
         assertNull(released.speedKmh)
         harness.coast(ticks = 5)
-        assertTrue(harness.controller.state().gains.volumeDb > 3.5)
+        assertTrue(harness.controller.state().attenuationDb >= 0.5)
 
         harness.controller.onFix(SpeedFix(100.0, harness.now, SpeedFixSource.GPS))
         harness.coast(ticks = 10)
-        assertEquals(3.5, harness.controller.state().gains.volumeDb, 0.05)
+        assertEquals(0.5, harness.controller.state().attenuationDb, 0.05)
         assertNull(harness.controller.testSpeed())
         harness.controller.stop()
     }
@@ -268,23 +402,23 @@ class SpeedCompensationControllerTest {
     }
 
     @Test
-    fun restartingDoesNotReplayThePreviousFixButStartsAtUnity() {
+    fun restartingDoesNotReplayThePreviousFixButStartsAtTheStoppedBaseline() {
         val harness = newHarness()
         harness.enableStandard()
         harness.drive(90.0, ticks = 30)
-        assertTrue(harness.controller.state().gains.volumeDb < 4.0)
+        assertTrue(harness.controller.state().attenuationDb < 4.0)
         harness.controller.stop()
 
         harness.controller.start()
         val restarted = harness.controller.state()
         assertTrue(restarted.stale)
         assertNull(restarted.speedKmh)
-        assertEquals(4.0, restarted.gains.volumeDb, 1e-9)
-        assertEquals(0.0, attenuationDb(restarted), 1e-9)
+        assertEquals(4.0, restarted.attenuationDb, 1e-9)
+        assertEquals(0.0, restarted.gains.volumeDb, 1e-9)
 
         harness.drive(90.0, ticks = 30)
         assertFalse(harness.controller.state().stale)
-        assertTrue(harness.controller.state().gains.volumeDb < 4.0)
+        assertTrue(harness.controller.state().attenuationDb < 2.0)
         harness.controller.stop()
     }
 
@@ -296,8 +430,8 @@ class SpeedCompensationControllerTest {
         harness.drive(60.0, ticks = 100, fixEveryTicks = 20)
         val updates = harness.published.size
         assertTrue("100 ticks at 50 ms must not publish on every tick", updates <= 40)
-        assertTrue(harness.published.all { it.gains.volumeDb.isFinite() })
-        assertTrue(harness.published.all { it.gains.volumeDb in 0.0..4.0 })
+        assertTrue(harness.published.all { it.attenuationDb.isFinite() })
+        assertTrue(harness.published.all { it.attenuationDb in 0.0..6.0 })
         harness.controller.stop()
     }
 
@@ -309,11 +443,5 @@ class SpeedCompensationControllerTest {
         assertEquals(SpeedGpsState.PERMISSION_DENIED, controller.state().gpsState)
         assertNull(controller.state().speedKmh)
         controller.stop()
-    }
-
-    private fun attenuationDb(state: SpeedCompensationState): Double {
-        val settings = state.settings
-        if (!settings.active) return 0.0
-        return settings.curve.maxVolumeDb - state.gains.volumeDb
     }
 }

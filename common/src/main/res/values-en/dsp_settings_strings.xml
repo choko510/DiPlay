@@ -395,7 +395,7 @@
     <string name="dsp_speed_preset_strong">Strong</string>
     <string name="dsp_speed_preset_custom">Custom</string>
     <string name="dsp_speed_curve_title">Compensation curve</string>
-    <string name="dsp_speed_curve_help">Only volume changes: attenuation at a stop is gradually released as speed rises. Set your normal listening volume while stopped. GPS loss releases the attenuation back to normal volume.</string>
+    <string name="dsp_speed_curve_help">Only volume changes: attenuation at a stop is gradually released as speed rises. Set your normal listening volume while stopped. A short GPS loss holds the current attenuation; if the fix does not return, it fades back to the stopped-volume level.</string>
     <string name="dsp_speed_point_button">%1$s km/h</string>
     <string name="dsp_speed_curve_volume">Volume increase from stopped</string>
     <string name="dsp_speed_slider_value">%1$s: %2$s dB</string>

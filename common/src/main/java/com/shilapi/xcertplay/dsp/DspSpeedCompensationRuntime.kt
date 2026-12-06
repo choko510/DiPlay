@@ -47,6 +47,7 @@ internal class DspSpeedCompensationRuntime(
     private val nowNanos: () -> Long = SystemClock::elapsedRealtimeNanos,
     private val store: DspSpeedCompensationStore = DspSpeedCompensationStore(context),
     private val sourceFactory: (Context) -> SpeedSource = { GpsSpeedSource(it) },
+    private val onSpeedLocationActiveChanged: (Boolean) -> Unit = {},
 ) {
     private val applicationContext = context.applicationContext
     private val source: SpeedSource = sourceFactory(applicationContext)
@@ -62,6 +63,7 @@ internal class DspSpeedCompensationRuntime(
     private var nextSourceAttemptNanos = 0L
     private var lastPublishedAttenuationDb = Double.NaN
     private var publishSequence = 0L
+    private var lastLocationActive: Boolean? = null
     private val ticker = object : Runnable {
         override fun run() {
             forwardSourceStatus()
@@ -91,12 +93,14 @@ internal class DspSpeedCompensationRuntime(
 
     fun attachHost() {
         hostCount.incrementAndGet()
+        controller.setSuspended(false)
         refresh()
     }
 
     fun detachHost() {
         val remaining = hostCount.updateAndGet { current -> if (current > 0) current - 1 else 0 }
         if (remaining == 0) {
+            controller.setSuspended(true)
             // The manual test speed is a settings-screen diagnostic; it must never outlive the
             // screen that enabled it.
             controller.setTestSpeed(null)
@@ -162,6 +166,7 @@ internal class DspSpeedCompensationRuntime(
             forwardSourceStatus()
             controller.tick(nowNanos())
             onConfigurationChanged(controller.state())
+            syncForegroundLocation(controller.state())
             return
         }
         if (running.compareAndSet(true, false)) {
@@ -169,7 +174,18 @@ internal class DspSpeedCompensationRuntime(
         }
         stopSource()
         forwardSourceStatus()
-        if (controller.isStarted()) controller.stop()
+        if (controller.isStarted() && controller.state().attenuationDb <= ATTENUATION_EPSILON_DB) {
+            controller.stop()
+        }
+        syncForegroundLocation(controller.state())
+    }
+
+    private fun syncForegroundLocation(state: SpeedCompensationState) {
+        val active = dspEnabledProvider() && hostCount.get() > 0 && state.settings.active &&
+            !state.testMode && hasLocationPermission()
+        if (active == lastLocationActive) return
+        lastLocationActive = active
+        onSpeedLocationActiveChanged(active)
     }
 
     /** GPS is only subscribed while real speed can actually drive the layer. */
@@ -207,18 +223,19 @@ internal class DspSpeedCompensationRuntime(
     }
 
     /**
-     * Keep ticking while a host needs the feature or the relative gain is fading. At rest the
-     * gains are legitimately 0 dB, so liveness must come from the feature/host state, not from
-     * a non-neutral gain; otherwise the GPS subscription would stop and never see departure.
+     * Keep ticking while a host needs the feature or an attenuation fade is still in progress.
+     * At rest the attenuation is legitimately 0 dB, so liveness must come from the feature/host
+     * state, not from a non-neutral gain; otherwise the GPS subscription would stop and never
+     * see departure.
      */
     private fun isLive(state: SpeedCompensationState): Boolean {
         if (!dspEnabledProvider()) return false
-        val hostAvailable = hostCount.get() > 0 || state.testMode
-        // Without a host the layer must stop even while its gain is still fading: the published
-        // attenuation is already zero, and keeping the ticker alive would leave a 5 Hz handler
-        // running forever after the last screen goes away.
-        if (!hostAvailable) return false
-        return state.settings.active || !state.gains.isNeutral
+        if (hostCount.get() > 0 || state.testMode) {
+            return state.settings.active || state.attenuationDb > ATTENUATION_EPSILON_DB
+        }
+        // Without a host, keep only the bounded tail that releases a still-audible attenuation
+        // to unity after an explicit OFF. Once it reaches zero the handler stops.
+        return state.attenuationDb > ATTENUATION_EPSILON_DB
     }
 
     private fun onFix(fix: SpeedFix) {
@@ -232,25 +249,37 @@ internal class DspSpeedCompensationRuntime(
      */
     private fun forwardSourceStatus() {
         if (controller.state().testMode) return
-        val status = source.status()
-        if (status.state == SpeedGpsState.PERMISSION_DENIED) {
-            // The OS may keep delivering callbacks until the listener is removed. Drop it so a
-            // later grant starts from a fresh fix instead of the speed from before revocation.
+        if (!hasLocationPermission()) {
+            // A revocation can arrive without a provider callback. Stop and report it here so the
+            // controller holds, then returns to the stopped baseline, and a later grant needs a
+            // fresh fix instead of reusing the speed from before the revocation.
             permissionBlocked = true
             stopSource()
-        } else if (hasLocationPermission()) {
+            controller.onGpsStatus(
+                SpeedSourceStatus(SpeedGpsState.PERMISSION_DENIED, rejectReason = "permission_denied"),
+            )
+            return
+        }
+        val status = source.status()
+        if (status.state == SpeedGpsState.PERMISSION_DENIED) {
+            // The OS may keep delivering callbacks until the listener is removed.
+            permissionBlocked = true
+            stopSource()
+        } else {
             permissionBlocked = false
         }
         controller.onGpsStatus(status)
     }
 
     private fun onConfigurationChanged(state: SpeedCompensationState) {
-        // Manual volume is the ceiling. At rest, apply the full stopped attenuation; as speed
-        // rises, release it. GPS loss releases to unity rather than holding a stale speed.
-        val active = controller.isStarted() && dspEnabledProvider() && state.settings.active &&
-            (hostCount.get() > 0 || state.testMode)
-        val range = if (active) state.settings.curve.maxVolumeDb else 0.0
-        val attenuation = (range - state.gains.volumeDb).coerceIn(0.0, range)
+        syncForegroundLocation(state)
+        // Manual volume is the ceiling. The controller owns the smoothed attenuation so a preset
+        // or maximum-width change cannot produce an immediate jump at the native stage.
+        val attenuation = if (controller.isStarted() && dspEnabledProvider()) {
+            state.attenuationDb.coerceIn(0.0, DspSpeedCompensationConfig.MAX_ATTENUATION_DB)
+        } else {
+            0.0
+        }
         if (abs(attenuation - lastPublishedAttenuationDb) < ATTENUATION_EPSILON_DB) return
         lastPublishedAttenuationDb = attenuation
         publishSequence++

@@ -41,6 +41,12 @@ fun interface DspConfigProvider {
 
     fun speedCompensation(): DspSpeedCompensationConfig = DspSpeedCompensationConfig.NEUTRAL
 
+    fun claimSpeedCompensationTelemetryOwner(ownerToken: Long) = Unit
+
+    fun reportSpeedCompensationApplied(ownerToken: Long, sequence: Long, currentLinearGain: Double, targetLinearGain: Double) = Unit
+
+    fun clearSpeedCompensationApplied(ownerToken: Long) = Unit
+
     fun reportSpeedCompensationApplied(sequence: Long, currentLinearGain: Double, targetLinearGain: Double) = Unit
 
     fun clearSpeedCompensationApplied() = Unit

@@ -209,7 +209,7 @@
     <string name="dsp_speed_preset_strong">強</string>
     <string name="dsp_speed_preset_custom">カスタム</string>
     <string name="dsp_speed_curve_title">補正カーブ</string>
-    <string name="dsp_speed_curve_help">音質は変えず、停車時の音量を抑え、加速に合わせて減衰を解除します。通常の音量を停車中に調整してください。GPS喪失時は減衰を解除して通常音量に戻ります。</string>
+    <string name="dsp_speed_curve_help">音質は変えず、停車時の音量を抑え、加速に合わせて減衰を解除します。通常の音量を停車中に調整してください。GPSを一時的に失った場合は減衰を保持し、復帰しない場合は停車時の音量へ徐々に戻ります。</string>
     <string name="dsp_speed_point_button">%1$s km/h</string>
     <string name="dsp_speed_curve_volume">停車時からの音量増加</string>
     <string name="dsp_speed_slider_value">%1$s: %2$s dB</string>

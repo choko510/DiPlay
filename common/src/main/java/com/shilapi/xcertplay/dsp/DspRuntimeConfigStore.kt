@@ -21,10 +21,15 @@ internal class DspRuntimeConfigStore(initialConfig: DspRuntimeConfig = DspRuntim
     private val rendererApplyState = AtomicReference(RendererApplyState(null, null))
     private val listeners = CopyOnWriteArrayList<(DspConfigSnapshot) -> Unit>()
     private val speedListeners = CopyOnWriteArrayList<(DspSpeedCompensationConfig) -> Unit>()
+    @Volatile private var speedTelemetryOwner = 0L
     @Volatile private var appliedSpeedSequence = 0L
     @Volatile private var appliedSpeedCurrent = 1.0
     @Volatile private var appliedSpeedTarget = 1.0
     @Volatile private var hasAppliedSpeed = false
+    // Seqlock: claim/clear (control thread) and report (audio thread) are serialized without a
+    // lock or allocation on the audio thread. A report that loses the CAS simply skips this
+    // interval; the next one retries.
+    private val speedTelemetryStamp = AtomicLong()
     private val playbackSampleRates = ConcurrentHashMap<Any, PlaybackSampleRate>()
     private val nextPlaybackSampleRateRevision = AtomicLong()
 
@@ -143,25 +148,88 @@ internal class DspRuntimeConfigStore(initialConfig: DspRuntimeConfig = DspRuntim
 
     override fun speedCompensation(): DspSpeedCompensationConfig = current.get().config.speedCompensation
 
-    override fun reportSpeedCompensationApplied(sequence: Long, currentLinearGain: Double, targetLinearGain: Double) {
+    override fun claimSpeedCompensationTelemetryOwner(ownerToken: Long) {
+        if (ownerToken <= 0L) return
+        while (true) {
+            val stamp = speedTelemetryStamp.get()
+            if (stamp and 1L != 0L) {
+                Thread.yield()
+                continue
+            }
+            if (!speedTelemetryStamp.compareAndSet(stamp, stamp + 1L)) continue
+            try {
+                if (ownerToken <= speedTelemetryOwner) return
+                speedTelemetryOwner = ownerToken
+                appliedSpeedSequence = 0L
+                appliedSpeedCurrent = 1.0
+                appliedSpeedTarget = 1.0
+                hasAppliedSpeed = false
+            } finally {
+                speedTelemetryStamp.set(stamp + 2L)
+            }
+            return
+        }
+    }
+
+    override fun reportSpeedCompensationApplied(
+        ownerToken: Long,
+        sequence: Long,
+        currentLinearGain: Double,
+        targetLinearGain: Double,
+    ) {
         if (sequence < 0L || !currentLinearGain.isFinite() || !targetLinearGain.isFinite()) return
         if (currentLinearGain !in DspSpeedCompensationConfig.MIN_LINEAR_GAIN..1.0 ||
             targetLinearGain !in DspSpeedCompensationConfig.MIN_LINEAR_GAIN..1.0
         ) return
-        appliedSpeedSequence = sequence
-        appliedSpeedCurrent = currentLinearGain
-        appliedSpeedTarget = targetLinearGain
-        hasAppliedSpeed = true
+        val stamp = speedTelemetryStamp.get()
+        if (stamp and 1L != 0L || !speedTelemetryStamp.compareAndSet(stamp, stamp + 1L)) return
+        try {
+            if (speedTelemetryOwner != ownerToken) return
+            if (hasAppliedSpeed && sequence < appliedSpeedSequence) return
+            appliedSpeedSequence = sequence
+            appliedSpeedCurrent = currentLinearGain
+            appliedSpeedTarget = targetLinearGain
+            hasAppliedSpeed = true
+        } finally {
+            speedTelemetryStamp.set(stamp + 2L)
+        }
+    }
+
+    override fun clearSpeedCompensationApplied(ownerToken: Long) {
+        val stamp = speedTelemetryStamp.get()
+        if (stamp and 1L != 0L || !speedTelemetryStamp.compareAndSet(stamp, stamp + 1L)) return
+        try {
+            if (speedTelemetryOwner != ownerToken) return
+            hasAppliedSpeed = false
+        } finally {
+            speedTelemetryStamp.set(stamp + 2L)
+        }
+    }
+
+    override fun reportSpeedCompensationApplied(sequence: Long, currentLinearGain: Double, targetLinearGain: Double) {
+        reportSpeedCompensationApplied(speedTelemetryOwner, sequence, currentLinearGain, targetLinearGain)
     }
 
     override fun clearSpeedCompensationApplied() {
-        hasAppliedSpeed = false
+        clearSpeedCompensationApplied(speedTelemetryOwner)
     }
 
-    override fun speedCompensationApplied(): DspSpeedCompensationApplied? = if (hasAppliedSpeed) {
-        DspSpeedCompensationApplied(appliedSpeedSequence, appliedSpeedCurrent, appliedSpeedTarget)
-    } else {
-        null
+    override fun speedCompensationApplied(): DspSpeedCompensationApplied? {
+        repeat(4) {
+            val stamp = speedTelemetryStamp.get()
+            if (stamp and 1L != 0L) return@repeat
+            if (!hasAppliedSpeed) {
+                if (speedTelemetryStamp.get() == stamp) return null
+                return@repeat
+            }
+            val applied = DspSpeedCompensationApplied(
+                appliedSpeedSequence,
+                appliedSpeedCurrent,
+                appliedSpeedTarget,
+            )
+            if (speedTelemetryStamp.get() == stamp) return applied
+        }
+        return null
     }
 
     private fun DspRuntimeConfig.withSpeedCompensationIfDifferent(

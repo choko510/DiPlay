@@ -5,13 +5,13 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
-import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
-import android.os.Bundle
-import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import com.shilapi.xcertplay.location.AndroidLocationConsumer
+import com.shilapi.xcertplay.location.AndroidLocationHub
+import com.shilapi.xcertplay.location.AndroidLocationRequest
 
 /**
  * Built-in GPS speed source.
@@ -20,7 +20,8 @@ import android.util.Log
  * (it still uses the internal GNSS receiver on head units) but the network provider is
  * never subscribed, so no internet connection or iPhone-supplied speed is involved.
  *
- * A single LocationManager subscription is held per instance and removed on [stop].
+ * The process-wide [AndroidLocationHub] owns the single LocationManager subscription, shared
+ * with CarPlay location reporting when both consumers are active.
  */
 class GpsSpeedSource(
     context: Context,
@@ -32,57 +33,30 @@ class GpsSpeedSource(
     private val applicationContext = context.applicationContext
     private val locationManager =
         applicationContext.getSystemService(LocationManager::class.java)
+    private val hub = AndroidLocationHub.get(applicationContext)
     private val lock = Any()
 
     @Volatile private var listener: SpeedFixListener? = null
     @Volatile private var subscribedProvider: String? = null
     @Volatile private var status = SpeedSourceStatus(SpeedGpsState.STOPPED)
     @Volatile private var lastAcceptedNanos = Long.MIN_VALUE
+    private var subscription: AndroidLocationHub.Subscription? = null
 
-    private val locationListener = object : LocationListener {
-        override fun onLocationChanged(location: Location) {
-            val provider = subscribedProvider ?: return
-            if (location.provider != provider) return
-            if (!hasLocationPermission()) {
-                // The system normally stops updates when permission is revoked, but a fix that is
-                // already in flight must not keep applying the old speed.
-                lastAcceptedNanos = Long.MIN_VALUE
-                status = SpeedSourceStatus(
-                    SpeedGpsState.PERMISSION_DENIED,
-                    provider = provider,
-                    rejectReason = "permission_denied",
-                )
-                listener?.onSpeedFix(
-                    SpeedFix(
-                        speedKmh = null,
-                        elapsedRealtimeNanos = nowNanos(),
-                        source = sourceFor(provider),
-                        rejectReason = "permission_denied",
-                    ),
-                )
+    private val consumer = object : AndroidLocationConsumer {
+        override fun onLocation(provider: String, location: Location) {
+            if (provider != subscribedProvider || location.provider != provider) return
+            onPlatformLocation(location, provider)
+        }
+
+        override fun onProviderState(provider: String, enabled: Boolean) {
+            if (provider != subscribedProvider) return
+            if (enabled) {
+                status = status.copy(state = SpeedGpsState.WAITING_FIX, rejectReason = null)
                 return
             }
-            val fix = evaluate(location, provider, nowNanos())
-            if (fix.valid) lastAcceptedNanos = fix.elapsedRealtimeNanos
-            status = SpeedSourceStatus(
-                state = if (fix.valid) SpeedGpsState.RECEIVING else status.state,
-                provider = provider,
-                lastFixNanos = lastAcceptedNanos,
-                rejectReason = fix.rejectReason,
-            )
-            listener?.onSpeedFix(fix)
-        }
-
-        override fun onProviderEnabled(provider: String) {
-            if (provider != subscribedProvider) return
-            status = status.copy(state = SpeedGpsState.WAITING_FIX, rejectReason = null)
-        }
-
-        override fun onProviderDisabled(provider: String) {
-            if (provider != subscribedProvider) return
             lastAcceptedNanos = Long.MIN_VALUE
-            status = status.copy(state = SpeedGpsState.PROVIDER_DISABLED, rejectReason = "provider_disabled")
-            // Let the controller decay to neutral immediately instead of freezing the last speed.
+            status = SpeedSourceStatus(SpeedGpsState.PROVIDER_DISABLED, provider = provider, rejectReason = "provider_disabled")
+            // Let the controller move to the stopped baseline instead of freezing the last speed.
             listener?.onSpeedFix(
                 SpeedFix(
                     speedKmh = null,
@@ -92,8 +66,37 @@ class GpsSpeedSource(
                 ),
             )
         }
+    }
 
-        override fun onStatusChanged(provider: String, status: Int, extras: Bundle?) = Unit
+    private fun onPlatformLocation(location: Location, provider: String) {
+        if (!hasLocationPermission()) {
+            // The system normally stops updates when permission is revoked, but a fix that is
+            // already in flight must not keep applying the old speed.
+            lastAcceptedNanos = Long.MIN_VALUE
+            status = SpeedSourceStatus(
+                SpeedGpsState.PERMISSION_DENIED,
+                provider = provider,
+                rejectReason = "permission_denied",
+            )
+            listener?.onSpeedFix(
+                SpeedFix(
+                    speedKmh = null,
+                    elapsedRealtimeNanos = nowNanos(),
+                    source = sourceFor(provider),
+                    rejectReason = "permission_denied",
+                ),
+            )
+            return
+        }
+        val fix = evaluate(location, provider, nowNanos())
+        if (fix.valid) lastAcceptedNanos = fix.elapsedRealtimeNanos
+        status = SpeedSourceStatus(
+            state = if (fix.valid) SpeedGpsState.RECEIVING else status.state,
+            provider = provider,
+            lastFixNanos = lastAcceptedNanos,
+            rejectReason = fix.rejectReason,
+        )
+        listener?.onSpeedFix(fix)
     }
 
     @SuppressLint("MissingPermission")
@@ -125,32 +128,34 @@ class GpsSpeedSource(
                 return false
             }
             status = SpeedSourceStatus(SpeedGpsState.WAITING_FIX, provider = provider)
-            return try {
-                locationManager.requestLocationUpdates(
-                    provider,
-                    updateIntervalMillis,
-                    0f,
-                    locationListener,
-                    Looper.getMainLooper(),
-                )
-                subscribedProvider = provider
-                true
-            } catch (error: SecurityException) {
-                status = SpeedSourceStatus(
-                    SpeedGpsState.PERMISSION_DENIED,
-                    provider = provider,
-                    rejectReason = "permission_denied",
-                )
-                false
-            } catch (error: Exception) {
-                Log.w(TAG, "Could not subscribe to $provider error=${error.javaClass.simpleName}")
-                status = SpeedSourceStatus(
-                    SpeedGpsState.NO_PROVIDER,
-                    provider = provider,
-                    rejectReason = "subscribe_failed",
-                )
-                false
+            subscribedProvider = provider
+            subscription = hub.subscribe(
+                AndroidLocationRequest(
+                    providers = setOf(provider),
+                    intervalMillis = updateIntervalMillis,
+                    minDistanceMeters = 0f,
+                ),
+                consumer,
+            )
+            if (subscription == null) {
+                subscribedProvider = null
+                status = if (!hasLocationPermission()) {
+                    SpeedSourceStatus(
+                        SpeedGpsState.PERMISSION_DENIED,
+                        provider = provider,
+                        rejectReason = "permission_denied",
+                    )
+                } else {
+                    Log.w(TAG, "Could not subscribe to " + provider)
+                    SpeedSourceStatus(
+                        SpeedGpsState.NO_PROVIDER,
+                        provider = provider,
+                        rejectReason = "subscribe_failed",
+                    )
+                }
+                return false
             }
+            return true
         }
     }
 
@@ -159,14 +164,10 @@ class GpsSpeedSource(
             listener = null
             val provider = subscribedProvider
             subscribedProvider = null
+            subscription?.close()
+            subscription = null
             lastAcceptedNanos = Long.MIN_VALUE
             status = SpeedSourceStatus(SpeedGpsState.STOPPED, provider = provider)
-            if (provider == null) return
-            try {
-                locationManager.removeUpdates(locationListener)
-            } catch (_: Exception) {
-                // Already unregistered.
-            }
         }
     }
 

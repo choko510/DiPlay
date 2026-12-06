@@ -282,6 +282,70 @@ class DspRuntimeConfigStoreTest {
     }
 
     @Test
+    fun oldRendererCloseCannotClearTheNewRenderersSpeedTelemetry() {
+        val store = DspRuntimeConfigStore(DspRuntimeConfig(enabled = true))
+        store.claimSpeedCompensationTelemetryOwner(100L)
+        store.reportSpeedCompensationApplied(100L, 1L, 0.9, 0.9)
+        store.claimSpeedCompensationTelemetryOwner(101L)
+        store.reportSpeedCompensationApplied(101L, 2L, 0.8, 0.8)
+
+        store.clearSpeedCompensationApplied(100L)
+        assertEquals(2L, store.speedCompensationApplied()?.sequence)
+
+        store.reportSpeedCompensationApplied(100L, 3L, 0.7, 0.7)
+        assertEquals(2L, store.speedCompensationApplied()?.sequence)
+        store.clearSpeedCompensationApplied(101L)
+        assertNull(store.speedCompensationApplied())
+    }
+
+    @Test
+    fun newRendererClaimsResetOldAppliedStateAndRejectOlderSequences() {
+        val store = DspRuntimeConfigStore(DspRuntimeConfig(enabled = true))
+        store.claimSpeedCompensationTelemetryOwner(100L)
+        store.reportSpeedCompensationApplied(100L, 9L, 0.9, 0.9)
+
+        store.claimSpeedCompensationTelemetryOwner(101L)
+        assertNull(store.speedCompensationApplied())
+
+        store.reportSpeedCompensationApplied(101L, 9L, 0.8, 0.8)
+        store.reportSpeedCompensationApplied(101L, 8L, 0.7, 0.7)
+        val applied = requireNotNull(store.speedCompensationApplied())
+        assertEquals(9L, applied.sequence)
+        assertEquals(0.8, applied.currentLinearGain, 0.0)
+    }
+
+    @Test
+    fun concurrentRendererClaimCloseAndReportNeverResurrectsAnOldOwner() {
+        val store = DspRuntimeConfigStore(DspRuntimeConfig(enabled = true))
+        val start = CountDownLatch(1)
+        val threads = (1..6).map { owner ->
+            Thread {
+                start.await()
+                repeat(200) { index ->
+                    if (index % 20 == 0) store.claimSpeedCompensationTelemetryOwner(owner.toLong())
+                    store.reportSpeedCompensationApplied(
+                        owner.toLong(),
+                        (index + 1).toLong(),
+                        0.9,
+                        0.9,
+                    )
+                    if (index % 50 == 0) store.clearSpeedCompensationApplied(owner.toLong())
+                }
+            }
+        }
+        threads.forEach(Thread::start)
+        start.countDown()
+        threads.forEach { it.join(5_000) }
+        threads.forEach { assertFalse(it.isAlive) }
+
+        store.claimSpeedCompensationTelemetryOwner(999L)
+        store.reportSpeedCompensationApplied(998L, 500L, 0.8, 0.8)
+        assertNull(store.speedCompensationApplied())
+        store.reportSpeedCompensationApplied(999L, 500L, 0.8, 0.8)
+        assertEquals(500L, store.speedCompensationApplied()?.sequence)
+    }
+
+    @Test
     fun activePlaybackSampleRateTracksNewestRendererAndFallsBackWhenItReleases() {
         val store = DspRuntimeConfigStore(DspRuntimeConfig.disabled())
         val firstOwner = Any()

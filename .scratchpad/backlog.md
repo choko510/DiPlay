@@ -14,12 +14,12 @@
 
 ## P1 — 計測してから判断
 
-- [ ] 車速連動音量（Draft PR #83）をTS10/K706実機で受入れ: GPSのみでの速度取得（トンネル・停車・低速でのヒステリシス）、音量追随の聴感（歪み・音色変化・ポップ・段差なし）、通話/ナビ/アシスタントに適用されないこと、CPU負荷、バックグラウンド再生中の挙動。
-- [ ] 車速連動のバックグラウンド測位: `DiPlaySessionService` の Foreground Service type に `location` を追加し、Android 8+/14+ の制限下でActivity停止中も測位更新が継続することを実機確認（現状は購読オブジェクトが残るだけでOSが配信を止め得る）。
-- [ ] 車速連動のGPS購読を既存 `AndroidCarPlayLocationProvider` と共有するか判断（現在は機能別に別購読。同時有効時は購読2本）。
+- [ ] 車速連動音量（Draft PR #83）をTS10/K706実機で受入れ: GPSのみでの速度取得（トンネル・停車・低速でのヒステリシス）、GPS喪失2.5s保持→停車床、音量追随の聴感（歪み・音色変化・ポップ・段差なし）、通話/ナビ/アシスタントに適用されないこと、CPU負荷、バックグラウンド再生中の挙動。
+- [ ] 車速連動とCarPlay iAP2測位の共有FGS `location` を、Android 10 TS10/K706実機の画面OFF・Activity停止・省電力制限下で確認する。測位開始後の権限再付与は再接続まで反映されない。
 - [ ] 車速カーブの速度ポイント編集UIは未実装。要求減衰とnative適用値の表示は実装済み。
-- [ ] 車速のオンデマンド診断スナップショット（raw GPS・fix age・limiter GR・clipping回数・HOT generation/ACK・underrun・pipeline再構築回数）を一括表示する。
+- [ ] 車速スナップショットへlimiter GR・clipping回数・underrun・pipeline再構築回数を統合する（raw GPS・fix age・要求/適用減衰・native gainは実装済み）。
 - [ ] 車速のASan/UBSanを利用可能な環境で実行する（現状は `-lasan`/`-lubsan` 不在でBLOCKED_ENV）。
+- [ ] DSP OFFの即時バイパスによる音量段差、OFF/ON・preset変更・最大幅変更・AudioTrack再生成・CarPlay再接続時の減衰保持を実機確認する。
 
 - [ ] 音声192-packet drop-newest方針の変更は同一端末A/Bで遅延・欠落・再接続を比較してから。
 - [ ] 動画の `receivedToCodecSurfaceReleaseMs` と**実表示遅延**を分け、MAIN/ALT、復旧、CPU/GC/FD/soakを記録。Surface recoveryは証拠が揃うまでdefault-off。ログ処理の最適化も実測後。

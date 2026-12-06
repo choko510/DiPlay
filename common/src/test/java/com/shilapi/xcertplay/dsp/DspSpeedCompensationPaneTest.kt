@@ -19,14 +19,14 @@ class DspSpeedCompensationPaneTest {
     }
 
     @Test
-    fun explicitSourceLossReleasesTheStoppedAttenuation() {
+    fun explicitSourceLossTargetsTheStoppedBaseline() {
         val blocked = state(speedKmh = 100.0, sourceBlocked = true)
-        assertEquals(4.0, requestedSpeedReleaseDb(standard, blocked), 1e-9)
+        assertEquals(0.0, requestedSpeedReleaseDb(standard, blocked), 1e-9)
     }
 
     @Test
-    fun staleOrMissingSpeedAlsoReleasesInsteadOfHoldingTheLastAttenuation() {
-        assertEquals(4.0, requestedSpeedReleaseDb(standard, state(speedKmh = null)), 1e-9)
+    fun staleOrMissingSpeedTargetsTheStoppedBaselineInsteadOfUnity() {
+        assertEquals(0.0, requestedSpeedReleaseDb(standard, state(speedKmh = null)), 1e-9)
     }
 
     @Test

@@ -650,7 +650,7 @@ object AirPlayPersistence {
      */
     fun promoteLegacyLockdownRecord(context: Context, record: LockdownPairRecord): Boolean =
         synchronized(lockdownStoreLock) {
-            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val prefs = lockdownPrefs(context)
             val id = lockdownRecordId(record.devicePublicKeyPem)
             val ids = listOf(id) + lockdownRecordIds(prefs)
                 .filter { it != id && readLockdownRecordById(prefs, it) != null }
@@ -661,7 +661,7 @@ object AirPlayPersistence {
             removeRetainedLockdownRecord(editor)
             editor.putString(KEY_LOCKDOWN_RECORD_IDS, kept.joinToString(","))
             if (!editor.commit()) return@synchronized false
-            readLockdownRecordById(prefs, id)?.sameRecordAs(record) == true
+            id in lockdownRecordIds(prefs) && readLockdownRecordById(prefs, id)?.sameRecordAs(record) == true
         }
 
     /**
@@ -682,7 +682,7 @@ object AirPlayPersistence {
             // while the wired attempt lock is held.
             val retained = readRetainedLockdownRecord(prefs)
             if (retained != null && lockdownRecordId(retained.devicePublicKeyPem) == id) {
-                removeRetainedLockdownRecord(prefs.edit(), commit = false)
+                prefs.edit().also(::removeRetainedLockdownRecord).apply()
             }
         }
     }
@@ -732,7 +732,9 @@ object AirPlayPersistence {
                 }
                 removeLegacyLockdownRecord(prefs)
             }
-            else -> retainLegacyLockdownRecord(prefs, legacy, id)
+            else -> {
+                if (!retainLegacyLockdownRecord(prefs, legacy, id)) return prefs
+            }
         }
         return prefs
     }
@@ -746,13 +748,15 @@ object AirPlayPersistence {
         prefs: SharedPreferences,
         legacy: LockdownPairRecord,
         id: String,
-    ) {
-        val ids = (listOf(id) + lockdownRecordIds(prefs)).distinct().take(MAX_LOCKDOWN_RECORDS)
+    ): Boolean {
+        val ids = (listOf(id) + lockdownRecordIds(prefs)).distinct()
+        val kept = ids.take(MAX_LOCKDOWN_RECORDS)
         val editor = prefs.edit()
+        ids.drop(MAX_LOCKDOWN_RECORDS).forEach { removeLockdownRecord(editor, it) }
         putLockdownRecord(editor, RETAINED_PREFIX, legacy)
         LOCKDOWN_RECORD_FIELDS.forEach { editor.remove("lockdown_$it") }
-        editor.putString(KEY_LOCKDOWN_RECORD_IDS, ids.joinToString(","))
-        editor.commit()
+        editor.putString(KEY_LOCKDOWN_RECORD_IDS, kept.joinToString(","))
+        return editor.commit()
     }
 
     private fun hasLegacyLockdownRecord(prefs: SharedPreferences): Boolean =
@@ -774,13 +778,8 @@ object AirPlayPersistence {
         }
     }
 
-    private fun removeRetainedLockdownRecord(editor: SharedPreferences.Editor, commit: Boolean = true) {
+    private fun removeRetainedLockdownRecord(editor: SharedPreferences.Editor) {
         LOCKDOWN_RECORD_FIELDS.forEach { editor.remove("$RETAINED_PREFIX$it") }
-        if (commit) {
-            editor.commit()
-        } else {
-            editor.apply()
-        }
     }
 
     private fun LockdownPairRecord.sameRecordAs(other: LockdownPairRecord): Boolean =
@@ -887,8 +886,10 @@ object AirPlayPersistence {
         ids: List<String>,
         commit: Boolean = false,
     ): Boolean {
+        val kept = ids.take(MAX_LOCKDOWN_RECORDS)
         val editor = prefs.edit()
-            .putString(KEY_LOCKDOWN_RECORD_IDS, ids.take(MAX_LOCKDOWN_RECORDS).joinToString(","))
+        ids.drop(MAX_LOCKDOWN_RECORDS).forEach { removeLockdownRecord(editor, it) }
+        editor.putString(KEY_LOCKDOWN_RECORD_IDS, kept.joinToString(","))
         return if (commit) {
             editor.commit()
         } else {

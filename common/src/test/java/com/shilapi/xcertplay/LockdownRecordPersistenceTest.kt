@@ -1,8 +1,11 @@
 package com.shilapi.xcertplay
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import com.shilapi.xcertplay.transport.LockdownPairRecord
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -181,6 +184,7 @@ class LockdownRecordPersistenceTest {
         assertEquals("host-private-a", String(load("a")!!.hostPrivateKeyPem))
         assertEquals(listOf(id("a")), ids())
         assertTrue(LEGACY_KEYS.none(prefs::contains))
+        assertTrue(RETAINED_KEYS.none(prefs::contains))
     }
 
     @Test
@@ -462,6 +466,221 @@ class LockdownRecordPersistenceTest {
         val secret = prefs.all.filterValues { it == "host-private-a".toByteArray().toHex() }.keys
         assertEquals(setOf("lockdown.${id("a")}.host_private"), secret)
         assertTrue(LEGACY_KEYS.none(prefs::contains))
+    }
+
+    @Test
+    fun promoteLegacyLockdownRecordCommitsAtomicallyInOneEdit() {
+        val fakePrefs = RecordingSharedPreferences()
+        val fakeContext = contextWithPrefs(fakePrefs)
+        val retained = record("a")
+        writeRetainedTo(fakePrefs, retained)
+        fakePrefs.resetCounters()
+
+        assertTrue(AirPlayPersistence.promoteLegacyLockdownRecord(fakeContext, retained))
+
+        assertEquals(1, fakePrefs.commitCount)
+        assertEquals(0, fakePrefs.applyCount)
+        assertTrue(RETAINED_KEYS.none(fakePrefs::contains))
+        assertEquals(id("a"), fakePrefs.getString("lockdown_record_ids", null))
+        assertEquals("HOST-a", AirPlayPersistence.loadLockdownRecord(fakeContext, deviceKey("a"))?.hostId)
+    }
+
+    @Test
+    fun promoteLegacyLockdownRecordReturnsFalseAndKeepsRetainedRecordWhenCommitFails() {
+        val fakePrefs = RecordingSharedPreferences(commitSucceeds = false)
+        val fakeContext = contextWithPrefs(fakePrefs)
+        val retained = record("a")
+        writeRetainedTo(fakePrefs, retained)
+        fakePrefs.resetCounters()
+
+        assertFalse(AirPlayPersistence.promoteLegacyLockdownRecord(fakeContext, retained))
+
+        assertEquals(1, fakePrefs.commitCount)
+        assertEquals(0, fakePrefs.applyCount)
+        assertTrue(RETAINED_KEYS.all(fakePrefs::contains))
+        assertNull(fakePrefs.getString("lockdown_record_ids", null))
+    }
+
+    @Test
+    fun retainingLegacyRecordEvictsNinthRecordFieldKeys() {
+        // Store 8 iPhones (p1..p8), plus an unlisted differing stored copy for "a" and a legacy copy for "a".
+        for (phone in 1..8) save(record("p$phone"))
+        val aId = id("a")
+        val aWrong = record("a", hostId = "WRONG-HOST")
+        prefs.edit()
+            .putString("lockdown.$aId.host_id", aWrong.hostId)
+            .putString("lockdown.$aId.system_buid", aWrong.systemBuid)
+            .putString("lockdown.$aId.wifi_mac", aWrong.wifiMacAddress)
+            .putString("lockdown.$aId.device_public", aWrong.devicePublicKeyPem.toHex())
+            .putString("lockdown.$aId.device_cert", aWrong.deviceCertificatePem.toHex())
+            .putString("lockdown.$aId.host_private", aWrong.hostPrivateKeyPem.toHex())
+            .putString("lockdown.$aId.host_cert", aWrong.hostCertificatePem.toHex())
+            .putString("lockdown.$aId.root_private", aWrong.rootPrivateKeyPem.toHex())
+            .putString("lockdown.$aId.root_cert", aWrong.rootCertificatePem.toHex())
+            .commit()
+        writeLegacy(record("a"))
+
+        // Trigger migration: "a" is prepended to the 8-element list, evicting p1 (least recent).
+        assertEquals("WRONG-HOST", load("a")?.hostId)
+        assertEquals(8, ids().size)
+        assertNull(load("p1"))
+        val evictedPrefix = "lockdown.${id("p1")}."
+        assertTrue(prefs.all.keys.none { it.startsWith(evictedPrefix) })
+        assertTrue(RETAINED_KEYS.all(prefs::contains))
+    }
+
+    @Test
+    fun migratingMatchingLegacyRecordEvictsNinthRecordFieldKeys() {
+        for (phone in 1..8) save(record("p$phone"))
+        val aRecord = record("a")
+        val aId = id("a")
+        prefs.edit()
+            .putString("lockdown.$aId.host_id", aRecord.hostId)
+            .putString("lockdown.$aId.system_buid", aRecord.systemBuid)
+            .putString("lockdown.$aId.wifi_mac", aRecord.wifiMacAddress)
+            .putString("lockdown.$aId.device_public", aRecord.devicePublicKeyPem.toHex())
+            .putString("lockdown.$aId.device_cert", aRecord.deviceCertificatePem.toHex())
+            .putString("lockdown.$aId.host_private", aRecord.hostPrivateKeyPem.toHex())
+            .putString("lockdown.$aId.host_cert", aRecord.hostCertificatePem.toHex())
+            .putString("lockdown.$aId.root_private", aRecord.rootPrivateKeyPem.toHex())
+            .putString("lockdown.$aId.root_cert", aRecord.rootCertificatePem.toHex())
+            .commit()
+        writeLegacy(aRecord)
+
+        assertEquals("HOST-a", load("a")?.hostId)
+        assertEquals(8, ids().size)
+        assertNull(load("p1"))
+        val evictedPrefix = "lockdown.${id("p1")}."
+        assertTrue(prefs.all.keys.none { it.startsWith(evictedPrefix) })
+        assertTrue(LEGACY_KEYS.none(prefs::contains))
+    }
+
+    private fun contextWithPrefs(fakePrefs: SharedPreferences): Context = object : ContextWrapper(context) {
+        override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = fakePrefs
+    }
+
+    private fun writeRetainedTo(target: RecordingSharedPreferences, record: LockdownPairRecord) {
+        target.seed(
+            mapOf(
+                "lockdown_retained.host_id" to record.hostId,
+                "lockdown_retained.system_buid" to record.systemBuid,
+                "lockdown_retained.wifi_mac" to record.wifiMacAddress,
+                "lockdown_retained.device_public" to record.devicePublicKeyPem.toHex(),
+                "lockdown_retained.device_cert" to record.deviceCertificatePem.toHex(),
+                "lockdown_retained.host_private" to record.hostPrivateKeyPem.toHex(),
+                "lockdown_retained.host_cert" to record.hostCertificatePem.toHex(),
+                "lockdown_retained.root_private" to record.rootPrivateKeyPem.toHex(),
+                "lockdown_retained.root_cert" to record.rootCertificatePem.toHex(),
+            ),
+        )
+    }
+
+    private class RecordingSharedPreferences(
+        var commitSucceeds: Boolean = true,
+    ) : SharedPreferences {
+        private val data = linkedMapOf<String, Any?>()
+        var commitCount = 0
+            private set
+        var applyCount = 0
+            private set
+
+        fun seed(entries: Map<String, Any?>) {
+            data.putAll(entries)
+        }
+
+        fun resetCounters() {
+            commitCount = 0
+            applyCount = 0
+        }
+
+        override fun getAll(): MutableMap<String, *> = LinkedHashMap(data)
+        override fun getString(key: String?, defValue: String?): String? =
+            if (key != null && data.containsKey(key)) data[key] as String? else defValue
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            if (key != null && data.containsKey(key)) data[key] as MutableSet<String>? else defValues
+        override fun getInt(key: String?, defValue: Int): Int =
+            if (key != null && data.containsKey(key)) data[key] as Int else defValue
+        override fun getLong(key: String?, defValue: Long): Long =
+            if (key != null && data.containsKey(key)) data[key] as Long else defValue
+        override fun getFloat(key: String?, defValue: Float): Float =
+            if (key != null && data.containsKey(key)) data[key] as Float else defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean =
+            if (key != null && data.containsKey(key)) data[key] as Boolean else defValue
+        override fun contains(key: String?): Boolean = key != null && data.containsKey(key)
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val pending = linkedMapOf<String, Any?>()
+            private val removals = linkedSetOf<String>()
+            private var clearAll = false
+
+            override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply {
+                if (key != null) {
+                    removals.remove(key)
+                    pending[key] = value
+                }
+            }
+            override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor = apply {
+                if (key != null) {
+                    removals.remove(key)
+                    pending[key] = values?.toMutableSet()
+                }
+            }
+            override fun putInt(key: String?, value: Int): SharedPreferences.Editor = apply {
+                if (key != null) {
+                    removals.remove(key)
+                    pending[key] = value
+                }
+            }
+            override fun putLong(key: String?, value: Long): SharedPreferences.Editor = apply {
+                if (key != null) {
+                    removals.remove(key)
+                    pending[key] = value
+                }
+            }
+            override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = apply {
+                if (key != null) {
+                    removals.remove(key)
+                    pending[key] = value
+                }
+            }
+            override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = apply {
+                if (key != null) {
+                    removals.remove(key)
+                    pending[key] = value
+                }
+            }
+            override fun remove(key: String?): SharedPreferences.Editor = apply {
+                if (key != null) {
+                    pending.remove(key)
+                    removals.add(key)
+                }
+            }
+            override fun clear(): SharedPreferences.Editor = apply {
+                clearAll = true
+                pending.clear()
+                removals.clear()
+            }
+            override fun commit(): Boolean {
+                commitCount += 1
+                if (!commitSucceeds) return false
+                flush()
+                return true
+            }
+            override fun apply() {
+                applyCount += 1
+                flush()
+            }
+            private fun flush() {
+                if (clearAll) data.clear()
+                removals.forEach { data.remove(it) }
+                pending.forEach { (k, v) ->
+                    if (v == null) data.remove(k) else data[k] = v
+                }
+            }
+        }
     }
 
     private fun save(record: LockdownPairRecord) = AirPlayPersistence.saveLockdownRecord(context, record)

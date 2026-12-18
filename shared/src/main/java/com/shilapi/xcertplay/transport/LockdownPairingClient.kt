@@ -12,9 +12,15 @@ import java.security.GeneralSecurityException
  * outcome, but leaves [Iap2UsbMuxHost] open for its caller. It neither persists material nor
  * starts a session, negotiates TLS, starts a service, or establishes any CarPlay/iAP2 session.
  */
-class LockdownPairingClient(
-    private val host: Iap2UsbMuxHost,
+class LockdownPairingClient internal constructor(
+    private val connectLockdown: (Long) -> BlockingDuplexByteStream,
 ) {
+    constructor(host: Iap2UsbMuxHost) : this({ timeoutMillis ->
+        host.connect(
+            destinationPort = Iap2UsbMuxHost.LOCKDOWN_PORT,
+            timeoutMillis = timeoutMillis,
+        )
+    })
     /**
      * Fetches the two pairing inputs, generates the local record, and sends plaintext Pair.
      *
@@ -44,10 +50,7 @@ class LockdownPairingClient(
         while (true) {
             checkCancelled(isCancelled)
             attempt += 1
-            val connection = host.connect(
-                destinationPort = Iap2UsbMuxHost.LOCKDOWN_PORT,
-                timeoutMillis = stepTimeoutMillis(deadline),
-            )
+            val connection = connectLockdown(stepTimeoutMillis(deadline))
             var pending = false
             LockdownPlistChannel(connection).use { channel ->
                 setUntrustedHostBuid(channel, label, systemBuid, deadline, isCancelled)
@@ -105,17 +108,14 @@ class LockdownPairingClient(
         }
         val deadline = Deadline(timeoutMillis)
         checkCancelled(isCancelled)
-        val connection = host.connect(
-            destinationPort = Iap2UsbMuxHost.LOCKDOWN_PORT,
-            timeoutMillis = stepTimeoutMillis(deadline),
-        )
+        val connection = connectLockdown(stepTimeoutMillis(deadline))
         return try {
             LockdownPlistChannel(connection).use { channel ->
                 devicePublicKey(channel, label, deadline, isCancelled)
             }
         } finally {
             // Closing the channel already closes the connection; this only covers a failure in between.
-            connection.close()
+            runCatching { connection.close() }
         }
     }
 

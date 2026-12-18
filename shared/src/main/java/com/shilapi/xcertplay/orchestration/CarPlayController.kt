@@ -2285,72 +2285,66 @@ class CarPlayController(
             // Persisting waits for a CarKit connection, so a record that never connected cannot
             // take the place of another iPhone's and evict it. Recency follows the same signal, and
             // the check and the writes share one lock so a teardown cannot start in between.
-            whileCurrentWiredAttempt(startupAttempt) {
-                persistence.confirm(
-                    acceptedRecord = pairRecord,
-                    promote = promotePairRecord,
-                    save = savePairRecord,
-                    markUsed = markPairRecordUsed,
-                    onPromotionFailed = {
-                        debugLog(
-                            "retained Lockdown pair record could not be stored; " +
-                                "keeping it aside for the next connection",
-                        )
-                    },
-                )
-            }
-            debugLog("wired com.apple.carkit.service stream opened")
-            traceConnection(ConnectionTraceStage.CARKIT_SERVICE_OPENED)
-            // Lab transport diagnostics: packet headers only, never certificate or challenge data.
-            fun wireSummary(bytes: ByteArray): String {
-                if (bytes.size < 9 || bytes[0].toInt() and 0xff != 0xff ||
-                    bytes[1].toInt() and 0xff != 0x5a) return "bytes=${bytes.size}"
-                fun value(index: Int) = bytes[index].toInt() and 0xff
-                return "bytes=${bytes.size} length=${(value(2) shl 8) or value(3)} " +
-                    "flags=${value(4)} seq=${value(5)} ack=${value(6)} session=${value(7)}"
-            }
-            val tracedCarkit = object : com.shilapi.xcertplay.transport.BlockingDuplexByteStream {
-                override fun send(data: ByteArray) {
-                    if (!connectionTraceEnabled) {
-                        carkit.send(data)
-                        return
+            val csm = confirmAndTransferCarkit(
+                startupAttempt = startupAttempt,
+                carkit = carkit,
+                confirmPersistence = {
+                    persistence.confirm(
+                        acceptedRecord = pairRecord,
+                        promote = promotePairRecord,
+                        save = savePairRecord,
+                        markUsed = markPairRecordUsed,
+                        onPromotionFailed = {
+                            debugLog(
+                                "retained Lockdown pair record could not be stored; " +
+                                    "keeping it aside for the next connection",
+                            )
+                        },
+                    )
+                },
+                openCsm = { stream ->
+                    debugLog("wired com.apple.carkit.service stream opened")
+                    traceConnection(ConnectionTraceStage.CARKIT_SERVICE_OPENED)
+                    // Lab transport diagnostics: packet headers only, never certificate or challenge data.
+                    fun wireSummary(bytes: ByteArray): String {
+                        if (bytes.size < 9 || bytes[0].toInt() and 0xff != 0xff ||
+                            bytes[1].toInt() and 0xff != 0x5a) return "bytes=${bytes.size}"
+                        fun value(index: Int) = bytes[index].toInt() and 0xff
+                        return "bytes=${bytes.size} length=${(value(2) shl 8) or value(3)} " +
+                            "flags=${value(4)} seq=${value(5)} ack=${value(6)} session=${value(7)}"
                     }
-                    debugLog("wired link TX begin ${wireSummary(data)}")
-                    // Bound each TLS write only when transport diagnostics are explicitly enabled.
-                    for (offset in data.indices step WIRED_DIAGNOSTIC_WRITE_CHUNK_BYTES) {
-                        carkit.send(
-                            data.copyOfRange(
-                                offset,
-                                minOf(offset + WIRED_DIAGNOSTIC_WRITE_CHUNK_BYTES, data.size),
-                            ),
-                        )
+                    val tracedCarkit = object : com.shilapi.xcertplay.transport.BlockingDuplexByteStream {
+                        override fun send(data: ByteArray) {
+                            if (!connectionTraceEnabled) {
+                                stream.send(data)
+                                return
+                            }
+                            debugLog("wired link TX begin ${wireSummary(data)}")
+                            // Bound each TLS write only when transport diagnostics are explicitly enabled.
+                            for (offset in data.indices step WIRED_DIAGNOSTIC_WRITE_CHUNK_BYTES) {
+                                stream.send(
+                                    data.copyOfRange(
+                                        offset,
+                                        minOf(offset + WIRED_DIAGNOSTIC_WRITE_CHUNK_BYTES, data.size),
+                                    ),
+                                )
+                            }
+                            debugLog("wired link TX completed bytes=${data.size}")
+                        }
+                        override fun recv(maxBytes: Int, timeoutMillis: Long): ByteArray? =
+                            stream.recv(maxBytes, timeoutMillis)?.also {
+                                if (!connectionTraceEnabled) return@also
+                                debugLog("wired link RX ${wireSummary(it)}")
+                            }
+                        override fun close() = stream.close()
                     }
-                    debugLog("wired link TX completed bytes=${data.size}")
-                }
-                override fun recv(maxBytes: Int, timeoutMillis: Long): ByteArray? =
-                    carkit.recv(maxBytes, timeoutMillis)?.also {
-                        if (!connectionTraceEnabled) return@also
-                        debugLog("wired link RX ${wireSummary(it)}")
-                    }
-                override fun close() = carkit.close()
-            }
-            val csm = Iap2Session.open(
-                tracedCarkit,
-                traceContext = "wired",
-                onTrace = ::debugLog,
+                    Iap2Session.open(
+                        tracedCarkit,
+                        traceContext = "wired",
+                        onTrace = ::debugLog,
+                    )
+                },
             )
-            val csmPublished = synchronized(wiredTeardownLock) {
-                if (closed || wiredReconnectRequested.get()) {
-                    false
-                } else {
-                    this.csm = csm
-                    true
-                }
-            }
-            if (!csmPublished) {
-                csm.close()
-                throw IphoneUsbException.DeviceUnavailable("Wired CSM startup was cancelled")
-            }
             debugLog("wired iAP2 CSM channel opened")
 
             val ncmHostMac = ncm.hostMac ?: config.hostMac
@@ -2423,24 +2417,7 @@ class CarPlayController(
                 }
             }
         } catch (error: Throwable) {
-            debugLog("wired bring-up failed", error)
-            val failureCategory = when {
-                isUsbMuxTransportFailure(error) -> ConnectionTraceError.USBMUX_TRANSPORT_ERROR
-                else -> wiredTransportCategory(error.message.orEmpty())
-            }
-            markWiredTransportFailure(
-                startupAttempt,
-                failureCategory ?: ConnectionTraceError.UNKNOWN,
-            )
-            teardownWiredTransport(expectedAttempt = startupAttempt)
-            if (
-                !closed &&
-                wiredStartupTimeoutAttempt.get() != startupAttempt &&
-                wiredTransportFailureAttempt.get() != startupAttempt &&
-                !wiredReconnectRequested.get()
-            ) {
-                fail(error)
-            }
+            handleWiredBringUpFailure(startupAttempt, error)
         } finally {
             if (ncmOwnedLocally) ncm.close()
             if (!usbSessionRegistered) {
@@ -2788,9 +2765,75 @@ class CarPlayController(
      * promoting a retained record, which commits once so the recovery survives a crash. A teardown
      * that needs this lock waits for that commit.
      */
-    private fun whileCurrentWiredAttempt(startupAttempt: Int, block: () -> Unit) {
+    internal fun whileCurrentWiredAttempt(startupAttempt: Int, block: () -> Unit): Boolean =
         synchronized(wiredTeardownLock) {
-            if (isActiveWiredAttemptLocked(startupAttempt)) block()
+            if (!isActiveWiredAttemptLocked(startupAttempt)) return@synchronized false
+            block()
+            true
+        }
+
+    internal fun confirmAndTransferCarkit(
+        startupAttempt: Int,
+        carkit: com.shilapi.xcertplay.transport.BlockingDuplexByteStream,
+        confirmPersistence: () -> Unit,
+        openCsm: (com.shilapi.xcertplay.transport.BlockingDuplexByteStream) -> Iap2Session,
+    ): Iap2Session {
+        var carkitTransferred = false
+        return try {
+            val confirmed = whileCurrentWiredAttempt(startupAttempt) {
+                confirmPersistence()
+            }
+            if (!confirmed) {
+                throw LockdownPairingException.Cancelled
+            }
+            val openedCsm = openCsm(carkit)
+            val csmPublished = synchronized(wiredTeardownLock) {
+                if (!isActiveWiredAttemptLocked(startupAttempt)) {
+                    false
+                } else {
+                    this.csm = openedCsm
+                    carkitTransferred = true
+                    true
+                }
+            }
+            if (!csmPublished) {
+                runCatching { openedCsm.close() }
+                throw LockdownPairingException.Cancelled
+            }
+            openedCsm
+        } finally {
+            if (!carkitTransferred) {
+                runCatching { carkit.close() }
+            }
+        }
+    }
+
+    internal fun handleWiredBringUpFailure(startupAttempt: Int, error: Throwable) {
+        val cancelledOrSuperseded = error is LockdownPairingException.Cancelled ||
+            activeWiredStartupAttempt.get() != startupAttempt
+        if (cancelledOrSuperseded) {
+            debugLog("wired bring-up cancelled or superseded (attempt=$startupAttempt): ${error.javaClass.simpleName}")
+            teardownWiredTransport(expectedAttempt = startupAttempt)
+            return
+        }
+        debugLog("wired bring-up failed", error)
+        val failureCategory = when {
+            isUsbMuxTransportFailure(error) -> ConnectionTraceError.USBMUX_TRANSPORT_ERROR
+            else -> wiredTransportCategory(error.message.orEmpty())
+        }
+        markWiredTransportFailure(
+            startupAttempt,
+            failureCategory ?: ConnectionTraceError.UNKNOWN,
+        )
+        teardownWiredTransport(expectedAttempt = startupAttempt)
+        if (
+            !closed &&
+            activeWiredStartupAttempt.get() == startupAttempt &&
+            wiredStartupTimeoutAttempt.get() != startupAttempt &&
+            wiredTransportFailureAttempt.get() != startupAttempt &&
+            !wiredReconnectRequested.get()
+        ) {
+            fail(error)
         }
     }
 

@@ -74,4 +74,15 @@ class LostMusicFillTest {
         fill.lossBefore(ptsUs(2), 1)
         assertEquals(frames, fill.silenceBefore(ptsUs(2), frames, Int.MAX_VALUE))
     }
+
+    @Test
+    fun updateSampleRateResyncsSilenceMathToDecoderOutputRate() {
+        val fill = LostMusicFill(24_000)
+        fill.updateSampleRate(48_000)
+        assertEquals(48_000, fill.sampleRate)
+        // 1024 frames @ 48 kHz = 21_333 us
+        assertEquals(0, fill.silenceBefore(ptsUs = 0L, frames = 1024, maxFrames = 4096))
+        fill.lossBefore(ptsUs = 42_666L, lostPackets = 1)
+        assertEquals(1024, fill.silenceBefore(ptsUs = 42_666L, frames = 1024, maxFrames = 4096))
+    }
 }

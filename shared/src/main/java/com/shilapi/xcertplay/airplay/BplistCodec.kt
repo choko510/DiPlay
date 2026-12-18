@@ -43,7 +43,7 @@ object BplistCodec {
         }
         // Each object read in a plain tree uses at least one reference byte, so reads rarely exceed the size. The caps
         // keep the memory of the result bounded however large the body is.
-        return readObject(bytes, offsets, refSize, topObject.toInt(), 0, limits)
+        return readObject(bytes, offsets, offsetTable.toInt(), refSize, topObject.toInt(), 0, limits)
     }
 
     fun encode(root: Any?): ByteArray {
@@ -127,7 +127,15 @@ object BplistCodec {
         return concatBytes(*parts.toTypedArray())
     }
 
-    private fun readObject(bytes: Input, offsets: LongArray, refSize: Int, index: Int, depth: Int, limits: Limits): Any? {
+    private fun readObject(
+        bytes: Input,
+        offsets: LongArray,
+        objectRegionEnd: Int,
+        refSize: Int,
+        index: Int,
+        depth: Int,
+        limits: Limits,
+    ): Any? {
         require(depth <= MAX_DEPTH) { "bplist: nested too deep" }
         require(--limits.reads >= 0) { "bplist: expands to more objects than its size allows" }
         require(index in offsets.indices) { "bplist: reference out of range" }
@@ -137,20 +145,26 @@ object BplistCodec {
         val nibble = markerByte and 0x0f
         position++
 
+        fun requireWithinObjectRegion(byteCount: Long, message: String) {
+            require(byteCount in 0..(objectRegionEnd - position).toLong()) { message }
+        }
+
         fun readCount(): Int {
             if (nibble != 0x0f) {
-                require(nibble <= bytes.size - position) { "bplist: count larger than the data" }
+                requireWithinObjectRegion(nibble.toLong(), "bplist: count larger than the data")
                 return nibble
             }
+            requireWithinObjectRegion(1L, "bplist: truncated count marker")
             val sizeMarker = bytes[position].toInt() and 0xff
             require((sizeMarker ushr 4) == 0x1) { "bplist: count is not an integer" }
             position++
             val intBytes = 1 shl (sizeMarker and 0x0f)
             require(intBytes <= 8) { "bplist: count wider than 8 bytes" }
+            requireWithinObjectRegion(intBytes.toLong(), "bplist: truncated count integer")
             val count = readBigEndianLong(bytes, position.toLong(), intBytes)
             position += intBytes
-            // A count is a length of what follows it, so it cannot exceed the data that is left.
-            require(count in 0..(bytes.size - position).toLong()) { "bplist: count larger than the data" }
+            // A count is a length of what follows it, so it cannot exceed the remaining object region.
+            requireWithinObjectRegion(count, "bplist: count larger than the data")
             return count.toInt()
         }
 
@@ -164,20 +178,27 @@ object BplistCodec {
             0x1 -> {
                 require(nibble <= 3) { "bplist: integer wider than 8 bytes" }
                 val size = 1 shl nibble
+                requireWithinObjectRegion(size.toLong(), "bplist: truncated integer")
                 readBigEndianLong(bytes, position.toLong(), size)
             }
             0x2 -> {
+                require(nibble <= 3) { "bplist: unsupported real marker 0x2$nibble" }
                 val size = 1 shl nibble
+                requireWithinObjectRegion(size.toLong(), "bplist: truncated real")
                 when (size) {
                     4 -> Float.fromBits(readBigEndianLong(bytes, position.toLong(), size).toInt())
                     8 -> Double.fromBits(readBigEndianLong(bytes, position.toLong(), size))
                     else -> throw IllegalArgumentException("bplist: unsupported real size $size")
                 }
             }
-            // Date: 8-byte real, seconds since 2001-01-01 UTC.
-            0x3 -> java.util.Date(
-                Math.round((Double.fromBits(readBigEndianLong(bytes, position.toLong(), 8)) + APPLE_EPOCH_SECONDS) * 1000),
-            )
+            // Date: 8-byte real (marker 0x33), seconds since 2001-01-01 UTC.
+            0x3 -> {
+                require(nibble == 3) { "bplist: unsupported date marker 0x3$nibble" }
+                requireWithinObjectRegion(8L, "bplist: truncated date")
+                java.util.Date(
+                    Math.round((Double.fromBits(readBigEndianLong(bytes, position.toLong(), 8)) + APPLE_EPOCH_SECONDS) * 1000),
+                )
+            }
             0x4 -> {
                 val count = readCount()
                 charge(limits, count.toLong())
@@ -186,6 +207,7 @@ object BplistCodec {
             // UID (keyed archives): its integer value.
             0x8 -> {
                 require(nibble <= 7) { "bplist: uid wider than 8 bytes" }
+                requireWithinObjectRegion((nibble + 1).toLong(), "bplist: truncated uid")
                 readBigEndianLong(bytes, position.toLong(), nibble + 1)
             }
             0x5 -> {
@@ -195,33 +217,33 @@ object BplistCodec {
             }
             0x6 -> {
                 val count = readCount()
-                require(count.toLong() * 2 <= bytes.size - position) { "bplist: string longer than the data" }
+                requireWithinObjectRegion(count.toLong() * 2, "bplist: string longer than the data")
                 charge(limits, count.toLong() * 2)
                 bytes.string(position, count * 2, Charsets.UTF_16BE)
             }
             0xa, 0xc -> {
                 val count = readCount()
-                require(count.toLong() * refSize <= bytes.size - position) { "bplist: array larger than the data" }
+                requireWithinObjectRegion(count.toLong() * refSize, "bplist: array larger than the data")
                 // Not `count`: a plist that refers to itself would allocate that much at every level before the depth limit.
                 val array = ArrayList<Any?>(minOf(count, INITIAL_CAPACITY))
                 for (i in 0 until count) {
                     val reference = readReference(bytes, position + i.toLong() * refSize, refSize)
-                    array.add(readObject(bytes, offsets, refSize, reference, depth + 1, limits))
+                    array.add(readObject(bytes, offsets, objectRegionEnd, refSize, reference, depth + 1, limits))
                 }
                 array
             }
             0xd -> {
                 val count = readCount()
                 require(count.toLong() * 2 <= limits.reads) { "bplist: too many dictionary entries" }
-                require(count.toLong() * 2 * refSize <= bytes.size - position) { "bplist: dictionary larger than the data" }
+                requireWithinObjectRegion(count.toLong() * 2 * refSize, "bplist: dictionary larger than the data")
                 // Not `count`: a plist that refers to itself would allocate that much at every level before the depth limit.
                 val dict = LinkedHashMap<String, Any?>(minOf(count, INITIAL_CAPACITY))
                 for (i in 0 until count) {
                     val keyReference = readReference(bytes, position + i.toLong() * refSize, refSize)
                     val valueReference = readReference(bytes, position + (count + i).toLong() * refSize, refSize)
-                    val key = readObject(bytes, offsets, refSize, keyReference, depth + 1, limits)
+                    val key = readObject(bytes, offsets, objectRegionEnd, refSize, keyReference, depth + 1, limits)
                     require(key is String) { "bplist: dictionary key is not a string" }
-                    dict[key] = readObject(bytes, offsets, refSize, valueReference, depth + 1, limits)
+                    dict[key] = readObject(bytes, offsets, objectRegionEnd, refSize, valueReference, depth + 1, limits)
                 }
                 dict
             }

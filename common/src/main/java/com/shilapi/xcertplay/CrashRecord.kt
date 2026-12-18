@@ -48,12 +48,14 @@ internal object CrashRecord {
     }
 
     internal fun format(threadName: String, error: Throwable, atMillis: Long): String = buildString {
-        appendLine("crash atEpochMs=$atMillis thread=${threadName.take(40)}")
+        val safeThread = DiagnosticRedactor.redact(threadName.take(40)) ?: "[redacted]"
+        appendLine("crash atEpochMs=$atMillis thread=$safeThread")
         val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
         var current: Throwable? = error
         while (current != null && seen.size < MAX_CAUSES && seen.add(current)) {
-            val message = current.message?.lineSequence()?.firstOrNull()?.take(MAX_MESSAGE)
-            appendLine((if (seen.size == 1) "" else "caused by ") + current.javaClass.name + (message?.let { ": $it" } ?: ""))
+            val rawMessage = current.message?.lineSequence()?.firstOrNull()?.take(MAX_MESSAGE)
+            val safeMessage = rawMessage?.let { DiagnosticRedactor.redact(it) ?: "[redacted]" }
+            appendLine((if (seen.size == 1) "" else "caused by ") + current.javaClass.name + (safeMessage?.let { ": $it" } ?: ""))
             val frames = current.stackTrace
             frames.take(MAX_FRAMES).forEach { appendLine("  at $it") }
             if (frames.size > MAX_FRAMES) appendLine("  ... ${frames.size - MAX_FRAMES} more")

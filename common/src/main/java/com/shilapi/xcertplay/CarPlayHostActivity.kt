@@ -6806,7 +6806,7 @@ class CarPlayHostActivity : ComponentActivity() {
         const val LOG_RETENTION_MILLIS = 5 * 60_000L
         // The first frame normally arrives within a second of the main screen stream opening (#1097).
         private const val NO_PICTURE_MILLIS = 10_000L
-        private const val NO_PICTURE_RECHECK_MILLIS = 250L
+        private const val NO_PICTURE_RECHECK_MILLIS = 1_000L
         const val DISPLAY_CHANGE_DEBOUNCE_MILLIS = 500L
         const val RECONNECT_DELAY_MILLIS = 2_000L
         const val IAP_TUNNEL_RECONNECT_DELAY_MILLIS = 15_000L

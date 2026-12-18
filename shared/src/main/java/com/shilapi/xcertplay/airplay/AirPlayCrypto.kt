@@ -115,6 +115,11 @@ object AirPlayCrypto {
             platformState.get()?.implementation = "BouncyCastle"
         }
 
+    /**
+     * Decrypts and authenticates a ChaCha20-Poly1305 message.
+     * Note: tag verification failure throws [AEADBadTagException] on the platform path and
+     * [org.bouncycastle.crypto.InvalidCipherTextException] on the BouncyCastle fallback path.
+     */
     fun chachaOpen(
         key: ByteArray,
         nonce: ByteArray,

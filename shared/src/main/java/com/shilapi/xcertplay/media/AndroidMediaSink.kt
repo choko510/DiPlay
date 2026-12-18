@@ -1694,7 +1694,13 @@ internal class AudioRenderer(
     private var playbackStarted = false
     private var prebufferBytes = 0
     private var startThresholdBytes = 0
-    private val lostMusicFill = if (format.audioType == "media" && format.sampleRate > 0) LostMusicFill(format.sampleRate) else null
+    private val lostMusicFill = if (
+        format.audioType == "media" && format.codec != AudioCodecKind.LPCM && format.sampleRate > 0
+    ) {
+        LostMusicFill(format.sampleRate)
+    } else {
+        null
+    }
     private val sequenceGap = if (lostMusicFill != null) RtpSequenceGap() else null
     private var underrunsAfterLastWrite = 0
     private var lostMusicSilence = ByteArray(0)
@@ -2526,6 +2532,10 @@ internal class AudioRenderer(
                                         ?: AndroidAudioFormat.ENCODING_PCM_16BIT
                                     val sourceSample =
                                         sampleTimestampMapper.sampleAtPresentationTimeUs(info.presentationTimeUs)
+                                    val decodedSampleRate = pendingDecoderPcmFormat?.sampleRate
+                                        ?: activeDecoderPcmFormat?.sampleRate
+                                        ?: format.sampleRate
+                                    lostMusicFill?.updateSampleRate(decodedSampleRate)
                                     val decodedChannels = pendingDecoderPcmFormat?.channels
                                         ?: activeDecoderPcmFormat?.channels
                                         ?: format.channels.coerceIn(1, 2)
@@ -2548,9 +2558,9 @@ internal class AudioRenderer(
                                         0
                                     }
                                     if (fillFrames > 0) {
-                                        // Always synthesize PCM-16 silence (0x0000) so 8-bit unsigned or 24/32-bit
-                                        // decoder encodings never get mis-strided or emit a DC click.
-                                        val fillBytes = fillFrames * frameBytes
+                                        // Always synthesize PCM-16 silence (0x0000) matching decodedChannels so 8-bit
+                                        // unsigned or 24/32-bit decoder encodings never get mis-strided or emit a DC click.
+                                        val fillBytes = fillFrames * decodedChannels * 2
                                         if (lostMusicSilence.size < fillBytes) {
                                             lostMusicSilence = ByteArray(fillBytes)
                                         } else {

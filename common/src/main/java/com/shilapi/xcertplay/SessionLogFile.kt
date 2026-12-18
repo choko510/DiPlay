@@ -5,15 +5,19 @@ import java.io.File
 
 /** Bounded, private diagnostics. Each write is redacted before touching storage. */
 internal class SessionLogFile(val file: File) : Closeable {
+    private data class QueuedLine(val generation: Long, val text: String)
+
     private val lock = Any()
     @Volatile private var closed = false
+    @Volatile private var generation = 0L
     private var size = UNKNOWN_SIZE
-    // Raw lines queue here; the writer thread redacts, rotates and writes them in order.
-    private val writer: BoundedDiagnosticWriter<String> = BoundedDiagnosticWriter<String>(MAX_PENDING, ::drain)
+    // Raw lines queue here tagged with their session generation; the writer thread redacts, rotates and writes them in order.
+    private val writer: BoundedDiagnosticWriter<QueuedLine> = BoundedDiagnosticWriter(MAX_PENDING, ::drain)
     private var reportedDrops = 0L
 
     fun reset(header: String) = synchronized(lock) {
         if (!closed) {
+            generation += 1L
             writer.clearPending()
             reportedDrops = writer.droppedCount
             file.parentFile?.mkdirs()
@@ -26,17 +30,20 @@ internal class SessionLogFile(val file: File) : Closeable {
 
     /** Never waits for disk. Under overload the oldest queued line is discarded. */
     fun append(line: String) {
-        if (!closed && !DiagnosticRedactor.neverExported(line)) writer.enqueue(line)
+        if (!closed && !DiagnosticRedactor.neverExported(line)) {
+            writer.enqueue(QueuedLine(generation, line))
+        }
     }
 
-    /** Writer thread only. Lines queued before [close] are still written. */
-    private fun drain(line: String): Unit = synchronized(lock) {
+    /** Writer thread only. Lines queued before [close] are still written; lines from a superseded generation are skipped. */
+    private fun drain(entry: QueuedLine): Unit = synchronized(lock) {
+        if (entry.generation != generation) return
         val dropped = writer.droppedCount
         if (dropped > reportedDrops) {
             write("${dropped - reportedDrops} lines dropped")
             reportedDrops = dropped
         }
-        write(line)
+        write(entry.text)
     }
 
     /** Synchronous write for callers that are already off the hot path. */

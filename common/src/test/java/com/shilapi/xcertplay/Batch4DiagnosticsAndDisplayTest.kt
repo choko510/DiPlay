@@ -176,4 +176,14 @@ class Batch4DiagnosticsAndDisplayTest {
             sink.close()
         }
     }
+
+    @Test
+    fun crashRecordPreservesExceptionClassNameWhenMessageTriggersRedaction() {
+        val error = IllegalStateException("unexpected token=abc123 for device name=iPhone")
+        val formatted = CrashRecord.format("worker-token=xyz", error, 42L)
+        assertTrue(formatted.contains("java.lang.IllegalStateException: [redacted]"))
+        assertFalse(formatted.contains("abc123"))
+        assertFalse(formatted.contains("xyz"))
+        assertFalse(formatted.contains("iPhone"))
+    }
 }

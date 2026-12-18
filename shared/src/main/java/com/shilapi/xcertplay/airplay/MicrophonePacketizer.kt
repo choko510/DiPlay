@@ -25,14 +25,13 @@ data class MicrophoneConfig(
 
     /** How far each packet moves the RTP timestamp, on the negotiated clock. */
     val rtpSamplesPerPacket: Int
-        get() = if (codec == AudioCodecKind.OPUS) opusClockRate * OPUS_FRAME_MILLIS / 1000 else samplesPerPacket
+        get() = if (codec == AudioCodecKind.OPUS) maxOf(1, opusClockRate * frameMillis / 1000) else samplesPerPacket
 
     val frameBytes: Int
         get() = samplesPerPacket * channels * 2
 
     companion object {
         private const val OPUS_CAPTURE_RATE = 48_000
-        private const val OPUS_FRAME_MILLIS = 20
 
         /** The negotiated Opus format's rate: 48, 24 or 16 kHz; 48 kHz when no Opus bit is set. */
         fun opusClockRate(formatBits: Long): Int = when {

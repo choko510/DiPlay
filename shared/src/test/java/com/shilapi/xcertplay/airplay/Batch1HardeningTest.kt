@@ -16,6 +16,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class Batch1HardeningTest {
@@ -145,5 +146,37 @@ class Batch1HardeningTest {
         assertTrue(m2.isNotEmpty())
         assertFalse(verifier.isVerified)
         assertNull(verifier.shared)
+    }
+
+    @Test
+    fun bplistRejectsObjectReadingIntoOffsetTableAndInvalidDateMarker() {
+        // Minimal bplist with 1 object at offset 8 (offsetTable = 9, 1-byte object region):
+        // marker 0x54 claims a 4-byte ASCII string, which would spill into the offset table/trailer.
+        val spill = ByteArray(8 + 1 + 1 + 32)
+        "bplist00".toByteArray(Charsets.US_ASCII).copyInto(spill, 0)
+        spill[8] = 0x54.toByte()
+        spill[9] = 8.toByte()
+        spill[10 + 6] = 1
+        spill[10 + 7] = 1
+        spill[10 + 15] = 1
+        spill[10 + 23] = 0
+        spill[10 + 31] = 9
+        assertThrows(IllegalArgumentException::class.java) {
+            BplistCodec.decode(spill)
+        }
+
+        // Invalid Date marker 0x30 (spec requires 0x33 for 8-byte real date)
+        val badDate = ByteArray(8 + 9 + 1 + 32)
+        "bplist00".toByteArray(Charsets.US_ASCII).copyInto(badDate, 0)
+        badDate[8] = 0x30.toByte()
+        badDate[17] = 8.toByte()
+        badDate[18 + 6] = 1
+        badDate[18 + 7] = 1
+        badDate[18 + 15] = 1
+        badDate[18 + 23] = 0
+        badDate[18 + 31] = 17
+        assertThrows(IllegalArgumentException::class.java) {
+            BplistCodec.decode(badDate)
+        }
     }
 }

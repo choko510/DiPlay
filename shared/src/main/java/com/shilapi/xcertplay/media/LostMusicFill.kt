@@ -13,11 +13,22 @@ package com.shilapi.xcertplay.media
  * there would only add latency. Packets DiPlay drops on purpose to catch up keep their hole, and a decoder
  * that does not pass the packets' timestamps through shows no hole, so it plays as before.
  */
-internal class LostMusicFill(private val sampleRate: Int) {
+internal class LostMusicFill(sampleRate: Int) {
+    var sampleRate: Int = sampleRate
+        private set
+
     private class Mark(val ptsUs: Long, val lostPackets: Int)
 
     private val marks = ArrayDeque<Mark>()
     private var nextUs: Long? = null
+
+    /** Keeps silence math aligned when the decoder outputs a different sample rate (e.g. SBR) than [AudioFormat]. */
+    fun updateSampleRate(newSampleRate: Int) {
+        if (newSampleRate > 0 && newSampleRate != sampleRate) {
+            sampleRate = newSampleRate
+            nextUs = null
+        }
+    }
 
     /** The packet that starts at [ptsUs] arrived after Wi-Fi lost [lostPackets] packets. */
     fun lossBefore(ptsUs: Long, lostPackets: Int) {

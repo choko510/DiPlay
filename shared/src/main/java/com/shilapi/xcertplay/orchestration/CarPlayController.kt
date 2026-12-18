@@ -1924,6 +1924,7 @@ class CarPlayController(
                 }
                 System.nanoTime() >= deadlineNanos -> {
                     debugLog("USB transition timed out after ${REENUMERATION_TIMEOUT_MILLIS}ms count=$attempt; returning to WaitingForIphone")
+                    reenumerationAttempts = 0
                     phase = Phase.IPHONE
                     onStatus(CarPlayStatus.WaitingForIphone)
                     scheduleAvailabilityPoll(Phase.IPHONE, ::checkIphoneAvailability)

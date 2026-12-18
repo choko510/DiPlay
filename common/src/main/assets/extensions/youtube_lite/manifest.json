@@ -1,0 +1,27 @@
+{
+  "manifest_version": 2,
+  "name": "DiPlay YouTube Lite",
+  "version": "1.0.0",
+  "description": "Reduces CPU, GPU, and video decoder overhead on YouTube in CarPlay split mode.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "diplay-youtube-lite@diplay.local"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://m.youtube.com/*",
+        "https://www.youtube.com/*"
+      ],
+      "css": [
+        "youtube_lite.css"
+      ],
+      "js": [
+        "youtube_lite.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}

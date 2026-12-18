@@ -1905,14 +1905,17 @@ class CarPlayHostActivity : ComponentActivity() {
             orientation = LinearLayout.HORIZONTAL
         }
         val carPlay = FrameLayout(this)
-        carPlay.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        carPlay.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val boundsUnchanged = left == oldLeft && top == oldTop && right == oldRight && bottom == oldBottom
+            if (boundsUnchanged && pendingSplitMode == null && !localPaneLayoutPending && pendingLocalPaneViewport == null) return@addOnLayoutChangeListener
             val cause = viewportCauseForCurrentLayout()
             scheduleCurrentCarPlayViewportSize(cause = cause)
             tryApplyPendingLocalPaneViewport()
         }
         val carPlayContent = FrameLayout(this)
         val video = TextureView(this).apply {
-            isOpaque = false
+            // CarPlay video is fully opaque; avoiding alpha blending saves GPU bandwidth in split mode.
+            isOpaque = true
             surfaceTextureListener = textureListener
         }
         val gestureLayer = View(this).apply {

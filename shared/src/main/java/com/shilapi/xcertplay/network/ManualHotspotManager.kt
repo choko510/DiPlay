@@ -214,8 +214,11 @@ class ManualHotspotManager(
             .filter { isUsableInterface(it, primaryInterface) }
             .mapNotNull { networkInterface ->
                 networkInterface.hotspotAddress()?.let { address ->
-                    val allAddresses = networkInterface.hotspotAddresses(address)
                     val isUp = runCatching { networkInterface.isUp }.getOrDefault(false)
+                    // Only allow the Unisoc isUp()=false fallback when the interface holds a site-local IPv4
+                    // address, never a stale link-local IPv6 address left on a down interface.
+                    if (!isUp && !(address is Inet4Address && address.isSiteLocalAddress)) return@mapNotNull null
+                    val allAddresses = networkInterface.hotspotAddresses(address)
                     LocalHotspotInterface(
                         name = networkInterface.name,
                         hostAddress = address,
@@ -223,7 +226,8 @@ class ManualHotspotManager(
                         hardwareAddress = runCatching { networkInterface.hardwareAddress?.toMacAddressString() }
                             .getOrNull()?.takeUnless { it == "02:00:00:00:00:00" || it == "00:00:00:00:00:00" }
                             ?: HotspotInterfaceBssid.read(networkInterface.name),
-                        score = interfaceScore(networkInterface.name, address) + if (isUp) 50 else 0,
+                        // Always rank active (isUp) interfaces strictly above isUp=false fallbacks.
+                        score = interfaceScore(networkInterface.name, address) + if (isUp) 1_000 else 0,
                     )
                 }
             }

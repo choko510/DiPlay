@@ -713,7 +713,7 @@ data class Iap2LinkConfig(
     val maximumQueuedPackets: Int = 64,
     val maximumOutOfOrderPackets: Int = 64,
     val maximumPendingOutputBytes: Int = 1_048_576,
-    val maximumPendingEvents: Int = 256,
+    val maximumPendingEvents: Int = 1_024,
 ) {
     init {
         require(maxOutgoing in 0..0xff)

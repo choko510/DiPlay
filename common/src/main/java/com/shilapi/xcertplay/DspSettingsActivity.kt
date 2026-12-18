@@ -58,15 +58,31 @@ class DspSettingsActivity : ComponentActivity() {
             speedHostAttached = false
             DspProfileRuntime.peekInstance()?.speedCompensation?.detachHost()
         }
+        if (isChangingConfigurations) {
+            DiPlayUiFocus.announceReturn(this, DiPlaySurface.DSP_SETTINGS)
+        }
+        DiPlayUiFocus.stopped(this)
         super.onStop()
     }
 
     override fun onResume() {
         super.onResume()
+        DiPlayUiFocus.resumed(this, DiPlaySurface.DSP_SETTINGS)
         refreshLocationAccess()
         DspProfileRuntime.peekInstance()?.let { runtime ->
             runtime.editorSession.refreshFromRuntime(runtime.selectedProfile(), runtime.isDspEnabled())
         }
+    }
+
+    override fun onPause() {
+        if (isFinishing) {
+            // Back to the DiPlay settings screen that opened this editor, without it resuming
+            // first: keep it protected across the transition.
+            DiPlayUiFocus.announceReturn(this, DiPlaySurface.SETTINGS)
+        } else {
+            DiPlayUiFocus.paused(this)
+        }
+        super.onPause()
     }
 
     private fun refreshLocationAccess(force: Boolean = false) {

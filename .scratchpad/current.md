@@ -1,4 +1,4 @@
-# 現在の状況 — PR #83（車速連動音量、Draft・R3最終品質）
+# 現在の状況 — PR #83（車速連動音量、Draft・origin/main統合済み）
 
 - 対象：[PR #83](https://github.com/choko510/DiPlay/pull/83) / ブランチ `t3/dd1d14c3` / base `main`。Draftのまま維持し、マージしない。R3のHEADは `git log -1` を参照。
 - 製品経路：`CarPlay MEDIA PCM → 既存DSP → 既存リミッター → 車速スカラー（L/R共通）→ PCM変換/AudioTrack`。速度は独立control channelで、`DspRuntimeConfig` の世代・HOTキュー・graph再構築・AudioTrack再生成を変更しない。

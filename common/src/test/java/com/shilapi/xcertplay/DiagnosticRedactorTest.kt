@@ -14,6 +14,7 @@ class DiagnosticRedactorTest {
                 it.reset("started")
                 it.append(audio)
                 it.append(video)
+                assertTrue(it.awaitIdle(5_000))
             }
             val report = folder.resolve("diplay.log").readText()
             assertTrue(report.contains(audio))
@@ -61,6 +62,7 @@ class DiagnosticRedactorTest {
                     it.reset("session=$session")
                     it.append(if (session == 3) "Wi-Fi P2P create rejected code=0" else "CarPlay connected")
                     it.append("password=secret")
+                    assertTrue(it.awaitIdle(5_000))
                 }
             }
             val history = SessionLogFile.REPORT_NAMES.map { folder.resolve(it).readText() }

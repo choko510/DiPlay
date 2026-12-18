@@ -2,6 +2,7 @@ package com.shilapi.xcertplay
 
 import java.io.Closeable
 import java.util.ArrayDeque
+import java.util.concurrent.TimeUnit
 
 /** One daemon writer, with at most [maxPending] queued entries plus its active write. */
 internal class BoundedDiagnosticWriter<T : Any>(
@@ -34,36 +35,63 @@ internal class BoundedDiagnosticWriter<T : Any>(
         true
     }
 
+    /** Discards queued entries not yet picked up by the writer thread. */
+    fun clearPending() = synchronized(monitor) {
+        pending.clear()
+        monitor.notifyAll()
+    }
+
     internal val pendingCount: Int get() = synchronized(monitor) { pending.size }
     internal val droppedCount: Long get() = synchronized(monitor) { dropped }
 
     private fun drain() {
-        while (true) {
-            val next = synchronized(monitor) {
-                while (pending.isEmpty() && !closed) monitor.wait()
-                if (pending.isEmpty()) return
-                active = true
-                pending.removeFirst()
-            }
-            // Disk failures or a broken diagnostic callback must not stop later writes.
-            try {
-                runCatching { write(next) }
-            } finally {
-                synchronized(monitor) {
-                    active = false
-                    monitor.notifyAll()
+        try {
+            while (true) {
+                val next = synchronized(monitor) {
+                    while (pending.isEmpty() && !closed) {
+                        try {
+                            monitor.wait()
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            return
+                        }
+                    }
+                    if (pending.isEmpty()) return
+                    active = true
+                    pending.removeFirst()
                 }
+                // Disk failures or a broken diagnostic callback must not stop later writes.
+                try {
+                    runCatching { write(next) }
+                } finally {
+                    synchronized(monitor) {
+                        active = false
+                        monitor.notifyAll()
+                    }
+                }
+            }
+        } finally {
+            synchronized(monitor) {
+                closed = true
+                active = false
+                monitor.notifyAll()
             }
         }
     }
 
     /** For a bounded best-effort flush outside transport/UI callbacks, or deterministic tests. */
     fun awaitIdle(timeoutMillis: Long): Boolean = synchronized(monitor) {
-        val deadline = System.nanoTime() + timeoutMillis.coerceAtLeast(0) * 1_000_000L
+        val waitNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMillis.coerceAtLeast(0))
+        val deadline = System.nanoTime() + waitNanos
         while (active || pending.isNotEmpty()) {
             val remaining = deadline - System.nanoTime()
             if (remaining <= 0) return@synchronized false
-            monitor.wait(remaining / 1_000_000L, (remaining % 1_000_000L).toInt())
+            try {
+                monitor.wait(remaining / 1_000_000L, (remaining % 1_000_000L).toInt())
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return@synchronized false
+            }
         }
         true
     }

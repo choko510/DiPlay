@@ -684,9 +684,10 @@ class CarPlayHostActivity : ComponentActivity() {
     private val activeScreenStreamTypes = mutableSetOf<Int>()
     // Set while the CarPlay screen reports that the iPhone opened the main stream but sent no video frame (#1097).
     private var noPictureShown = false
+    private var latestStageText: CharSequence = ""
     private val noPictureCheck = object : Runnable {
         override fun run() {
-            if (shuttingDown.get() || isFinishing || isDestroyed) return
+            if (shuttingDown.get() || isFinishing || isDestroyed || menuOpen) return
             val missing = SCREEN_TYPE_MAIN in activeScreenStreamTypes && sink?.mainVideoReceived == false
             if (missing && !noPictureShown) {
                 appendLog("Screen stream open ${NO_PICTURE_MILLIS / 1000} s with no video frame; asking to restart the iPhone")
@@ -1366,8 +1367,10 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     private fun setConnectionStageResource(@StringRes messageRes: Int) {
-        latestStage = getString(messageRes)
-        stageStatusView?.text = latestStage
+        val text = getString(messageRes)
+        latestStage = text
+        latestStageText = text
+        stageStatusView?.text = text
         updateDebugOverlays()
     }
 
@@ -5133,13 +5136,8 @@ class CarPlayHostActivity : ComponentActivity() {
                     ) {
                         return@runOnUiThread
                     }
-                    if (noPictureShown) {
-                clearNoPicturePrompt()
-                updateDebugOverlays()
-            } else {
-                mainHandler.removeCallbacks(noPictureCheck)
-            }
-            finishCarPlayRestartTrace()
+                    clearNoPicturePrompt()
+                    finishCarPlayRestartTrace()
                     activeAirPlaySession = null
                     if (deviceInfoSession === session) {
                         deviceInfoSession = null
@@ -5160,8 +5158,6 @@ class CarPlayHostActivity : ComponentActivity() {
                         return@runOnUiThread
                     }
                     activeScreenStreamTypes.clear()
-        clearNoPicturePrompt()
-                    clearNoPicturePrompt()
                     clearNoPicturePrompt()
                     if (controller?.isWiredRecoveryManagedByController() == true) {
                         setConnectionStage("Wired recovery in progress")
@@ -5202,6 +5198,7 @@ class CarPlayHostActivity : ComponentActivity() {
                         return@runOnUiThread
                     }
                     activeScreenStreamTypes.clear()
+                    clearNoPicturePrompt()
                     setConnectionStage("Transport error; reconnecting")
                     appendLog("CarPlay transport error: $message; reconnecting from scratch")
                     reconnectAfterLoss("CarPlay transport error: $message")
@@ -5946,6 +5943,7 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         appendLog(reason)
         activeScreenStreamTypes.clear()
+        clearNoPicturePrompt()
         setConnectionStage(reason)
         Log.i(TAG, "$reason; rebuilding stack at ${size.width}x${size.height}")
         val generation = ++restartGeneration
@@ -6607,6 +6605,12 @@ class CarPlayHostActivity : ComponentActivity() {
             if (shuttingDown.get() || !isCurrentControllerCallback(generation, controllerConnectionEpoch)) {
                 return@runOnUiThread
             }
+            if (noPictureShown) {
+                clearNoPicturePrompt()
+                updateDebugOverlays()
+            } else {
+                mainHandler.removeCallbacks(noPictureCheck)
+            }
             finishCarPlayRestartTrace()
             if (!displayFirstFrameNotified && autoDisplayGeneration != null &&
                 AutoDisplayDispatcher.isDisplayGenerationCurrent(autoDisplayGeneration) &&
@@ -6626,7 +6630,9 @@ class CarPlayHostActivity : ComponentActivity() {
 
     private fun setConnectionStage(message: String) {
         latestStage = message
-        stageStatusView?.text = friendlyStage(message)
+        val text = friendlyStage(message)
+        latestStageText = text
+        stageStatusView?.text = text
         updateDebugOverlays()
     }
 
@@ -6639,7 +6645,11 @@ class CarPlayHostActivity : ComponentActivity() {
         statusScrollView?.visibility = View.GONE
         val mainActive = mainScreenStreamIsActive(activeScreenStreamTypes, SCREEN_TYPE_MAIN)
         val noPicture = noPictureShown && mainActive
-        if (noPicture) stageStatusView?.text = getString(R.string.iphone_sent_no_picture)
+        if (noPicture) {
+            stageStatusView?.text = getString(R.string.iphone_sent_no_picture)
+        } else if (latestStageText.isNotEmpty()) {
+            stageStatusView?.text = latestStageText
+        }
         connectionPanel?.visibility = if (mainActive && !noPicture) {
             View.GONE
         } else {

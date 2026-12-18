@@ -14,6 +14,8 @@ internal class SessionLogFile(val file: File) : Closeable {
 
     fun reset(header: String) = synchronized(lock) {
         if (!closed) {
+            writer.clearPending()
+            reportedDrops = writer.droppedCount
             file.parentFile?.mkdirs()
             rotate()
             file.writeText("")

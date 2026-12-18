@@ -38,6 +38,8 @@ class Batch4DiagnosticsAndDisplayTest {
             for (i in 1..5) assertTrue(writer.enqueue(i))
             assertEquals(2L, writer.droppedCount)
             assertEquals(3, writer.pendingCount)
+            // awaitIdle returns false when timed out while worker is blocked.
+            assertFalse(writer.awaitIdle(10))
             writer.close()
             assertFalse(writer.enqueue(99))
             gate.countDown()
@@ -47,6 +49,22 @@ class Batch4DiagnosticsAndDisplayTest {
             gate.countDown()
             writer.close()
         }
+    }
+
+    @Test
+    fun boundedDiagnosticWriterContinuesAfterWriteFailure() {
+        val written = CopyOnWriteArrayList<String>()
+        val writer = BoundedDiagnosticWriter<String>(maxPending = 8) { item ->
+            if (item == "boom") throw IllegalStateException("disk full")
+            written.add(item)
+        }
+        writer.use {
+            assertTrue(it.enqueue("first"))
+            assertTrue(it.enqueue("boom"))
+            assertTrue(it.enqueue("second"))
+            assertTrue(it.awaitIdle(5_000))
+        }
+        assertEquals(listOf("first", "second"), written)
     }
 
     @Test
@@ -74,21 +92,33 @@ class Batch4DiagnosticsAndDisplayTest {
     }
 
     @Test
-    fun crashRecordFormatBoundsCausesFramesAndMessage() {
+    fun crashRecordFormatBoundsCausesFramesMessageAndCyclicCauses() {
         val root = IllegalStateException("root cause " + "a".repeat(200))
         val c1 = RuntimeException("level1\nsecond line", root)
         val c2 = RuntimeException("level2", c1)
         val c3 = RuntimeException("level3", c2)
-        val c4 = RuntimeException("level4", c3)
+        val c4 = RuntimeException("level4 " + "m".repeat(200), c3).apply {
+            stackTrace = Array(20) { i -> StackTraceElement("com.example.C", "m$i", "C.kt", i + 1) }
+        }
         val formatted = CrashRecord.format("thread-" + "x".repeat(80), c4, 1_700_000_000_000L)
-        assertTrue(formatted.startsWith("crash atEpochMs=1700000000000 thread="))
+        val headerLine = formatted.lineSequence().first()
+        assertTrue(headerLine.startsWith("crash atEpochMs=1700000000000 thread="))
+        assertEquals(40, headerLine.substringAfter("thread=").length)
         assertTrue(formatted.contains("level4"))
         assertTrue(formatted.contains("level3"))
         assertTrue(formatted.contains("level2"))
         assertTrue(formatted.contains("level1"))
+        assertTrue(formatted.contains("... 8 more"))
         // MAX_CAUSES = 4 stops before the 5th cause (root)
         assertFalse(formatted.contains("root cause"))
         assertFalse(formatted.contains("second line"))
+        // Cyclic cause chain terminates cleanly
+        val a = RuntimeException("cycleA")
+        val b = RuntimeException("cycleB", a)
+        a.initCause(b)
+        val cyclic = CrashRecord.format("main", a, 1L)
+        assertTrue(cyclic.contains("cycleA"))
+        assertTrue(cyclic.contains("cycleB"))
     }
 
     @Test
@@ -124,7 +154,7 @@ class Batch4DiagnosticsAndDisplayTest {
     }
 
     @Test
-    fun androidMediaSinkTracksMainVideoReceivedAndResetsOnStreamStop() {
+    fun androidMediaSinkTracksMainVideoReceivedAndResetsOnStreamTransitions() {
         val sink = AndroidMediaSink()
         try {
             assertFalse(sink.mainVideoReceived)
@@ -132,6 +162,11 @@ class Batch4DiagnosticsAndDisplayTest {
             sink.onVideoFrame(111, byteArrayOf(0, 0, 0, 1, 0x65))
             assertFalse(sink.mainVideoReceived)
             // MAIN screen (110) frame flips mainVideoReceived to true.
+            sink.onVideoFrame(110, byteArrayOf(0, 0, 0, 1, 0x65))
+            assertTrue(sink.mainVideoReceived)
+            // Opening a new MAIN stream also resets mainVideoReceived even without a prior !active.
+            sink.onScreenStreamActive(110, true)
+            assertFalse(sink.mainVideoReceived)
             sink.onVideoFrame(110, byteArrayOf(0, 0, 0, 1, 0x65))
             assertTrue(sink.mainVideoReceived)
             // Stopping MAIN screen stream resets mainVideoReceived so a subsequent stream starts clean.

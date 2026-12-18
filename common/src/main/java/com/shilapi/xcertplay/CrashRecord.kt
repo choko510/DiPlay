@@ -11,7 +11,7 @@ import java.util.IdentityHashMap
 
 /**
  * Keeps DiPlay's last uncaught exception so the next diagnostic report shows where it crashed.
- * The record stays on the head unit, and the report redacts and bounds it before export (#700, #1268).
+ * The record stays on the head unit, and is redacted before touching storage and again on export (#700, #1268).
  */
 internal object CrashRecord {
     internal const val FILE = "logs/last-crash.txt"
@@ -29,13 +29,19 @@ internal object CrashRecord {
     fun install(context: Context) {
         if (installed) return
         installed = true
-        val file = File(context.applicationContext.filesDir, FILE)
+        val storageDir = (context.applicationContext ?: context).filesDir
+        val file = File(storageDir, FILE)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            // Recording must never replace the crash itself.
+            // Recording must never replace the crash itself, and is redacted before touching storage.
             runCatching {
                 file.parentFile?.mkdirs()
-                file.writeText(format(thread.name, error, System.currentTimeMillis()))
+                val redacted = format(thread.name, error, System.currentTimeMillis())
+                    .lineSequence()
+                    .filter { it.isNotEmpty() }
+                    .mapNotNull(DiagnosticRedactor::redact)
+                    .joinToString("\n")
+                file.writeText(redacted)
             }
             previous?.uncaughtException(thread, error)
         }
@@ -56,7 +62,8 @@ internal object CrashRecord {
     }
 
     fun report(context: Context): String {
-        val file = File(context.filesDir, FILE)
+        val storageDir = (context.applicationContext ?: context).filesDir
+        val file = File(storageDir, FILE)
         if (!file.isFile) return "No crash recorded by this version."
         // take(MAX_REPORT_LINES) caps lines, not bytes: readLine() would still load a file
         // with no newlines in full. Refuse oversized files before opening a reader.

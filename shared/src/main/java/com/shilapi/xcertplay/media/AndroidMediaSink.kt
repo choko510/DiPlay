@@ -357,8 +357,8 @@ class AndroidMediaSink(
     }
 
     override fun onScreenStreamActive(type: Int, active: Boolean) {
-        if (type == MAIN_SCREEN_TYPE && !active) mainVideoReceived = false
         synchronized(videoDecoderLocks.computeIfAbsent(type) { Any() }) {
+            if (type == MAIN_SCREEN_TYPE) mainVideoReceived = false
             videoStreamGenerations.advance(type)
             if (!active) {
                 videoRecoveryHandlers.remove(type)

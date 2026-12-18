@@ -14,6 +14,10 @@ object DiagnosticRedactor {
             "iap_tunnel_open|iap_tunnel_debug|iap_tunnel_closed) bytes=(0|[1-9][0-9]{0,6})",
     )
 
+    /** Fast pre-filter for high-volume lines that [redact] always drops, so they never consume queue slots. */
+    fun neverExported(line: String): Boolean =
+        !line.startsWith("TRACE_EVENT ") && (line.contains("TRACE ") || line.contains("PHONE "))
+
     fun redact(line: String): String? {
         if (line.startsWith("TRACE_EVENT ")) return line.takeIf(safeTraceEvent::matches)
         if (line.contains("TRACE ") || line.contains("PHONE ") || line.contains('\n') || line.contains('\r')) return null

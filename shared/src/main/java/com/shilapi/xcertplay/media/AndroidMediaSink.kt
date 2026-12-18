@@ -98,6 +98,8 @@ internal fun interface AudioTrackWriteAdapterForTest {
  * decoded with MediaCodec onto a Surface; audio streams are decoded to PCM and
  * played through AudioTrack. Call [close] when the session tears down.
  */
+private const val MAIN_SCREEN_TYPE = 110
+
 class AndroidMediaSink(
     private val dspConfigProvider: DspConfigProvider,
     surface: Surface? = null,
@@ -342,11 +344,20 @@ class AndroidMediaSink(
         videoDecoder(type, restorePendingConfig = false)?.configure(codec, savedConfig.codecData)
     }
 
+    /**
+     * False until the main screen's first video frame arrives on the active stream.
+     * Screen-stream keepalives never reach the sink, so a stuck iPhone leaves this false (#1097).
+     */
+    @Volatile var mainVideoReceived = false
+        private set
+
     override fun onVideoFrame(type: Int, naluBytes: ByteArray) {
+        if (type == MAIN_SCREEN_TYPE) mainVideoReceived = true
         videoDecoder(type)?.submit(naluBytes)
     }
 
     override fun onScreenStreamActive(type: Int, active: Boolean) {
+        if (type == MAIN_SCREEN_TYPE && !active) mainVideoReceived = false
         synchronized(videoDecoderLocks.computeIfAbsent(type) { Any() }) {
             videoStreamGenerations.advance(type)
             if (!active) {

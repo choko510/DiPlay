@@ -1408,6 +1408,9 @@ class DiPlayActivity : ComponentActivity() {
                     appendLine(DisplayDiagnosticSnapshot.report(appContext))
                     appendLine()
                     appendLine(ConnectionTraceStore.shared(appContext).reportSection())
+                    appendLine("--- Last crash recorded by DiPlay ---")
+                    appendLine(CrashRecord.report(appContext))
+                    appendLine()
                     for (name in SessionLogFile.REPORT_NAMES) {
                         val file = File(appContext.filesDir, "logs/$name")
                         if (file.isFile) {

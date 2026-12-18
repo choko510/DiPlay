@@ -4,7 +4,11 @@ plugins {
 def sharedAndroidTestBuildType = providers.gradleProperty('sharedAndroidTestBuildType').getOrElse('debug')
 android {
     namespace = 'com.shilapi.xcertplay.shared'
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
     testBuildType = sharedAndroidTestBuildType
 
     defaultConfig {

@@ -7,7 +7,7 @@ android {
     namespace = "com.shilapi.xcertplay.host"
     compileSdk {
         version = release(37) {
-            minorApiLevel = 1
+            minorApiLevel = 2
         }
     }
 

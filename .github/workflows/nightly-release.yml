@@ -1,0 +1,229 @@
+name: Nightly Release
+
+on:
+  schedule:
+    # Daily at 03:00 JST (18:00 UTC)
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Publish even if main has not changed since the latest nightly release'
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: nightly-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  nightly-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check whether a new nightly build is needed
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_BUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
+        run: |
+          set -euo pipefail
+
+          short_sha="${GITHUB_SHA:0:7}"
+          build_date="$(TZ=Asia/Tokyo date +%Y%m%d)"
+          build_timestamp="$(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M JST')"
+
+          latest_nightly_tag="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '[.[] | select(.tag_name == "nightly" or (.tag_name | startswith("nightly-")))] | sort_by(.created_at) | last | .tag_name // ""')"
+
+          latest_nightly_sha=""
+          if [[ -n "$latest_nightly_tag" ]]; then
+            latest_nightly_sha="$(git rev-list -n 1 "refs/tags/${latest_nightly_tag}" 2>/dev/null || true)"
+          fi
+
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" && -n "$latest_nightly_sha" && "$latest_nightly_sha" == "$GITHUB_SHA" ]]; then
+            echo "No new commits on main since ${latest_nightly_tag} (${latest_nightly_sha}); skipping scheduled nightly release."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          tag_name="nightly-${build_date}-${short_sha}"
+          if git rev-parse -q --verify "refs/tags/${tag_name}" >/dev/null 2>&1 ||
+             gh release view "$tag_name" >/dev/null 2>&1; then
+            tag_name="${tag_name}-${GITHUB_RUN_NUMBER}"
+          fi
+
+          echo "should_build=true" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${tag_name}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${build_date}" >> "$GITHUB_OUTPUT"
+          echo "build_timestamp=${build_timestamp}" >> "$GITHUB_OUTPUT"
+          echo "previous_nightly_sha=${latest_nightly_sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Reject credential files in public source
+        if: steps.check.outputs.should_build == 'true'
+        run: python3 scripts/check_public_tree.py
+
+      - name: Set up JDK 25
+        if: steps.check.outputs.should_build == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Android SDK and NDK
+        if: steps.check.outputs.should_build == 'true'
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-37.0 platforms;android-37.1 build-tools;36.0.0 ndk;27.0.12077973
+
+      - name: Set up Gradle
+        if: steps.check.outputs.should_build == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Android APKs
+        id: build
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" && -n "${ANDROID_KEYSTORE_PASSWORD:-}" && -n "${ANDROID_KEY_ALIAS:-}" && -n "${ANDROID_KEY_PASSWORD:-}" ]]; then
+            keystore_path="${RUNNER_TEMP}/release-keystore.jks"
+            trap 'rm -f "$keystore_path"' EXIT
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
+            export ANDROID_KEYSTORE_PATH="$keystore_path"
+            echo "variant=release" >> "$GITHUB_OUTPUT"
+            echo "signing=release-keystore" >> "$GITHUB_OUTPUT"
+            ./gradlew :mobile:assembleRelease :automotive:assembleRelease --build-cache --parallel --stacktrace
+          else
+            echo "Release signing secrets are not configured; building debug APKs for nightly."
+            echo "variant=debug" >> "$GITHUB_OUTPUT"
+            echo "signing=debug-keystore" >> "$GITHUB_OUTPUT"
+            ./gradlew :mobile:assembleDebug :automotive:assembleDebug --build-cache --parallel --stacktrace
+          fi
+
+      - name: Stage release assets and checksums
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          VARIANT: ${{ steps.build.outputs.variant }}
+          TAG_NAME: ${{ steps.check.outputs.tag_name }}
+          SHORT_SHA: ${{ steps.check.outputs.short_sha }}
+          BUILD_TIMESTAMP: ${{ steps.check.outputs.build_timestamp }}
+          SIGNING_MODE: ${{ steps.build.outputs.signing }}
+          PREVIOUS_SHA: ${{ steps.check.outputs.previous_nightly_sha }}
+        run: |
+          set -euo pipefail
+
+          asset_dir="${RUNNER_TEMP}/release-assets"
+          rm -rf "$asset_dir"
+          mkdir -p "$asset_dir"
+
+          shopt -s nullglob
+          for module in mobile automotive; do
+            for apk in "${module}/build/outputs/apk/${VARIANT}"/*.apk; do
+              base_name="$(basename "$apk")"
+              if [[ "$base_name" == "${module}-"* ]]; then
+                cp "$apk" "${asset_dir}/${base_name}"
+              else
+                cp "$apk" "${asset_dir}/${module}-${base_name}"
+              fi
+            done
+          done
+
+          apk_files=("${asset_dir}"/*.apk)
+          if (( ${#apk_files[@]} == 0 )); then
+            echo "No APK artifacts were produced for variant=${VARIANT}." >&2
+            exit 1
+          fi
+
+          (
+            cd "$asset_dir"
+            sha256sum *.apk > SHA256SUMS.txt
+          )
+
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          {
+            echo "## DiPlay Nightly Build (${TAG_NAME})"
+            echo ""
+            echo "- **Built at**: ${BUILD_TIMESTAMP}"
+            echo "- **Commit**: \`${GITHUB_SHA}\`"
+            echo "- **Variant**: \`${VARIANT}\` (\`${SIGNING_MODE}\`)"
+            echo ""
+            echo "### Artifacts"
+            for apk in "${apk_files[@]}"; do
+              echo "- \`$(basename "$apk")\`"
+            done
+            echo "- \`SHA256SUMS.txt\`"
+            echo ""
+            echo "### Recent Changes"
+            if [[ -n "$PREVIOUS_SHA" && "$PREVIOUS_SHA" != "$GITHUB_SHA" ]]; then
+              git log --no-merges --pretty=format:'- %h %s' "${PREVIOUS_SHA}..${GITHUB_SHA}" || true
+            else
+              git log -n 10 --no-merges --pretty=format:'- %h %s' "${GITHUB_SHA}" || true
+            fi
+            echo ""
+            echo ""
+            echo "_Older nightly builds are automatically deleted when a newer nightly build is published._"
+          } > "$notes_file"
+
+      - name: Publish new nightly release
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ steps.check.outputs.tag_name }}
+          BUILD_DATE: ${{ steps.check.outputs.build_date }}
+          SHORT_SHA: ${{ steps.check.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+
+          gh release create "$TAG_NAME" "${RUNNER_TEMP}/release-assets"/* \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "Nightly ${BUILD_DATE} (${SHORT_SHA})" \
+            --notes-file "${RUNNER_TEMP}/release-notes.md"
+
+      - name: Delete older nightly releases and tags
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT_TAG: ${{ steps.check.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+
+          mapfile -t old_releases < <(
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              --jq '.[] | select(.tag_name == "nightly" or (.tag_name | startswith("nightly-"))) | .tag_name' \
+              | grep -Fxv "$CURRENT_TAG" || true
+          )
+
+          for old_tag in "${old_releases[@]}"; do
+            [[ -z "$old_tag" ]] && continue
+            echo "Deleting previous nightly release and tag: ${old_tag}"
+            gh release delete "$old_tag" --cleanup-tag --yes
+          done
+
+          # Clean up any orphaned nightly tags that have no release
+          mapfile -t orphan_tags < <(
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/tags?per_page=100" \
+              --jq '.[].name | select(. == "nightly" or startswith("nightly-"))' \
+              | grep -Fxv "$CURRENT_TAG" || true
+          )
+
+          for orphan_tag in "${orphan_tags[@]}"; do
+            [[ -z "$orphan_tag" ]] && continue
+            echo "Deleting orphaned nightly tag: ${orphan_tag}"
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${orphan_tag}" || true
+          done

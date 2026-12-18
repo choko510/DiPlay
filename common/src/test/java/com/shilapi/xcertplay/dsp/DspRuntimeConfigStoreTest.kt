@@ -1,6 +1,8 @@
 package com.shilapi.xcertplay.dsp
 
+import com.shilapi.xcertplay.media.dsp.DspDiagnosticsSnapshot
 import com.shilapi.xcertplay.media.dsp.DspRuntimeConfig
+import com.shilapi.xcertplay.media.dsp.DspSpeedCompensationConfig
 import com.shilapi.xcertplay.media.dsp.DspRendererApplyPhase
 import com.shilapi.xcertplay.media.dsp.DspRendererApplyStatus
 import java.io.Closeable
@@ -8,6 +10,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -40,6 +43,75 @@ class DspRuntimeConfigStoreTest {
         assertSame(configA, existingRendererConfig)
         assertSame(configB, store.snapshot())
         assertTrue(existingRendererConfig.gainDb == -3.0)
+    }
+
+    @Test
+    fun speedCompensationIsTransientRuntimeStateAndSurvivesProfileUpdates() {
+        val store = DspRuntimeConfigStore(DspRuntimeConfig(enabled = true))
+        val driving = DspSpeedCompensationConfig.fromAttenuationDb(1.5, sequence = 7L)
+        store.updateSpeedCompensation(driving)
+        assertEquals(driving, store.snapshot().speedCompensation)
+        val generation = store.versionedSnapshot().generation
+
+        // A profile/workspace update must keep the live speed layer instead of clearing it.
+        store.update(DspRuntimeConfig(enabled = true, gainDb = -3.0))
+        assertEquals(driving, store.snapshot().speedCompensation)
+        assertEquals(-3.0, store.snapshot().gainDb, 0.0)
+        assertTrue(store.versionedSnapshot().generation > generation)
+
+        val generationBeforeSpeed = store.versionedSnapshot().generation
+        store.updateSpeedCompensation(DspSpeedCompensationConfig.NEUTRAL)
+        assertEquals(DspSpeedCompensationConfig.NEUTRAL, store.snapshot().speedCompensation)
+        assertEquals(-3.0, store.snapshot().gainDb, 0.0)
+        assertEquals(
+            "speed is a control channel and must not invalidate the DSP pipeline generation",
+            generationBeforeSpeed,
+            store.versionedSnapshot().generation,
+        )
+    }
+
+    @Test
+    fun appliedSpeedTelemetryIsClearedWhenTheRendererCloses() {
+        val store = DspRuntimeConfigStore(DspRuntimeConfig(enabled = true))
+        store.reportSpeedCompensationApplied(7L, 0.8, 0.6309573444801932)
+        val applied = requireNotNull(store.speedCompensationApplied())
+        assertEquals(7L, applied.sequence)
+
+        store.clearSpeedCompensationApplied()
+
+        assertNull(store.speedCompensationApplied())
+    }
+
+    @Test
+    fun concurrentProfileAndSpeedUpdatesNeverPublishAStaleComposition() {
+        val store = DspRuntimeConfigStore(DspRuntimeConfig(enabled = true))
+        val start = CountDownLatch(1)
+        val done = CountDownLatch(2)
+        val profiles = (1..200).map { index -> DspRuntimeConfig(enabled = true, gainDb = -0.01 * index) }
+        val speeds = (1..200).map { index ->
+            DspSpeedCompensationConfig.fromAttenuationDb(0.01 * index, sequence = index.toLong())
+        }
+
+        val profileThread = Thread {
+            start.await()
+            profiles.forEach(store::update)
+            done.countDown()
+        }
+        val speedThread = Thread {
+            start.await()
+            speeds.forEach(store::updateSpeedCompensation)
+            done.countDown()
+        }
+        profileThread.start()
+        speedThread.start()
+        start.countDown()
+        assertTrue(done.await(30, TimeUnit.SECONDS))
+        profileThread.join()
+        speedThread.join()
+
+        val snapshot = store.snapshot()
+        assertEquals("the last profile update must win", profiles.last().gainDb, snapshot.gainDb, 1.0e-9)
+        assertEquals("the last speed update must win", speeds.last(), snapshot.speedCompensation)
     }
 
     @Test
@@ -211,6 +283,70 @@ class DspRuntimeConfigStoreTest {
     }
 
     @Test
+    fun oldRendererCloseCannotClearTheNewRenderersSpeedTelemetry() {
+        val store = DspRuntimeConfigStore(DspRuntimeConfig(enabled = true))
+        store.claimSpeedCompensationTelemetryOwner(100L)
+        store.reportSpeedCompensationApplied(100L, 1L, 0.9, 0.9)
+        store.claimSpeedCompensationTelemetryOwner(101L)
+        store.reportSpeedCompensationApplied(101L, 2L, 0.8, 0.8)
+
+        store.clearSpeedCompensationApplied(100L)
+        assertEquals(2L, store.speedCompensationApplied()?.sequence)
+
+        store.reportSpeedCompensationApplied(100L, 3L, 0.7, 0.7)
+        assertEquals(2L, store.speedCompensationApplied()?.sequence)
+        store.clearSpeedCompensationApplied(101L)
+        assertNull(store.speedCompensationApplied())
+    }
+
+    @Test
+    fun newRendererClaimsResetOldAppliedStateAndRejectOlderSequences() {
+        val store = DspRuntimeConfigStore(DspRuntimeConfig(enabled = true))
+        store.claimSpeedCompensationTelemetryOwner(100L)
+        store.reportSpeedCompensationApplied(100L, 9L, 0.9, 0.9)
+
+        store.claimSpeedCompensationTelemetryOwner(101L)
+        assertNull(store.speedCompensationApplied())
+
+        store.reportSpeedCompensationApplied(101L, 9L, 0.8, 0.8)
+        store.reportSpeedCompensationApplied(101L, 8L, 0.7, 0.7)
+        val applied = requireNotNull(store.speedCompensationApplied())
+        assertEquals(9L, applied.sequence)
+        assertEquals(0.8, applied.currentLinearGain, 0.0)
+    }
+
+    @Test
+    fun concurrentRendererClaimCloseAndReportNeverResurrectsAnOldOwner() {
+        val store = DspRuntimeConfigStore(DspRuntimeConfig(enabled = true))
+        val start = CountDownLatch(1)
+        val threads = (1..6).map { owner ->
+            Thread {
+                start.await()
+                repeat(200) { index ->
+                    if (index % 20 == 0) store.claimSpeedCompensationTelemetryOwner(owner.toLong())
+                    store.reportSpeedCompensationApplied(
+                        owner.toLong(),
+                        (index + 1).toLong(),
+                        0.9,
+                        0.9,
+                    )
+                    if (index % 50 == 0) store.clearSpeedCompensationApplied(owner.toLong())
+                }
+            }
+        }
+        threads.forEach(Thread::start)
+        start.countDown()
+        threads.forEach { it.join(5_000) }
+        threads.forEach { assertFalse(it.isAlive) }
+
+        store.claimSpeedCompensationTelemetryOwner(999L)
+        store.reportSpeedCompensationApplied(998L, 500L, 0.8, 0.8)
+        assertNull(store.speedCompensationApplied())
+        store.reportSpeedCompensationApplied(999L, 500L, 0.8, 0.8)
+        assertEquals(500L, store.speedCompensationApplied()?.sequence)
+    }
+
+    @Test
     fun activePlaybackSampleRateTracksNewestRendererAndFallsBackWhenItReleases() {
         val store = DspRuntimeConfigStore(DspRuntimeConfig.disabled())
         val firstOwner = Any()
@@ -227,6 +363,56 @@ class DspRuntimeConfigStoreTest {
         assertEquals(44_100, store.activePlaybackSampleRateHz())
         store.reportPlaybackSampleRate(firstOwner, null)
         assertEquals(null, store.activePlaybackSampleRateHz())
+    }
+
+    @Test
+    fun clearSpeedCompensationAppliedRetriesUnderSeqlockContention() {
+        val store = DspRuntimeConfigStore(DspRuntimeConfig(enabled = true))
+        store.claimSpeedCompensationTelemetryOwner(10L)
+        store.reportSpeedCompensationApplied(10L, 1L, 0.75, 0.75)
+
+        val keepWriting = java.util.concurrent.atomic.AtomicBoolean(true)
+        val writerStarted = CountDownLatch(1)
+        val writer = Thread {
+            writerStarted.countDown()
+            var seq = 2L
+            while (keepWriting.get()) {
+                store.reportSpeedCompensationApplied(10L, seq++, 0.75, 0.75)
+            }
+        }
+        writer.start()
+        assertTrue(writerStarted.await(5, TimeUnit.SECONDS))
+        try {
+            repeat(100) {
+                store.clearSpeedCompensationApplied(10L)
+            }
+        } finally {
+            keepWriting.set(false)
+            writer.join(5_000)
+        }
+        store.clearSpeedCompensationApplied(10L)
+        assertNull("clear must never be lost after contention", store.speedCompensationApplied())
+    }
+
+    @Test
+    fun audioPathDiagnosticsRegistrationUnregistersWithoutClobberingNewerOwner() {
+        val store = DspRuntimeConfigStore(DspRuntimeConfig(enabled = true))
+        val firstSnapshot = DspDiagnosticsSnapshot(available = true, audioPath = "DSP", ownerToken = 1L)
+        val secondSnapshot = DspDiagnosticsSnapshot(available = true, audioPath = "DSP", ownerToken = 2L)
+
+        val firstReg = store.registerAudioPathDiagnostics { firstSnapshot }
+        assertEquals(firstSnapshot, store.audioPathDiagnostics())
+
+        val secondReg = store.registerAudioPathDiagnostics { secondSnapshot }
+        assertEquals(secondSnapshot, store.audioPathDiagnostics())
+
+        // Closing the older registration must not clear the newer owner's source.
+        firstReg.close()
+        assertEquals(secondSnapshot, store.audioPathDiagnostics())
+
+        // Closing the active registration releases the reference.
+        secondReg.close()
+        assertNull(store.audioPathDiagnostics())
     }
 
     @Test

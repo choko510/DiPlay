@@ -26,6 +26,55 @@ class NativeDspProcessorTest {
     }
 
     @Test
+    fun initialNonNeutralSpeedIsAppliedOnceAndReportsItsSequence() {
+        val speed = DspSpeedCompensationConfig.fromAttenuationDb(4.0, sequence = 11L)
+        val bindings = FakeNativeDspBindings()
+        val processor = requireNotNull(
+            NativeDspProcessor.createOrNull(
+                format = DspAudioFormat(48_000, 2),
+                runtimeConfig = DspRuntimeConfig(enabled = true, speedCompensation = speed),
+                loadLibrary = { true },
+                bindings = bindings,
+            ),
+        )
+
+        assertEquals(1, bindings.speedSetCalls)
+        assertEquals(true, bindings.lastSpeedImmediate)
+        assertEquals(speed.linearGain, bindings.speedCurrentGain, 0.0)
+        assertEquals(11L, processor.speedVolumeSequence())
+
+        processor.setSpeedVolume(speed, immediate = false)
+
+        assertEquals("an identical target must not restart the native ramp", 1, bindings.speedSetCalls)
+        assertEquals(11L, processor.speedVolumeSequence())
+        processor.close()
+    }
+
+    @Test
+    fun failedInitialSpeedDoesNotFailTheDspAndRetriesTheLatestTarget() {
+        val speed = DspSpeedCompensationConfig.fromAttenuationDb(4.0, sequence = 12L)
+        val bindings = FakeNativeDspBindings(speedFailuresRemaining = 1)
+        val processor = requireNotNull(
+            NativeDspProcessor.createOrNull(
+                format = DspAudioFormat(48_000, 2),
+                runtimeConfig = DspRuntimeConfig(enabled = true, speedCompensation = speed),
+                loadLibrary = { true },
+                bindings = bindings,
+            ),
+        )
+
+        assertEquals(1, bindings.speedSetCalls)
+        assertEquals(0L, processor.speedVolumeSequence())
+
+        processor.setSpeedVolume(speed, immediate = true)
+
+        assertEquals(2, bindings.speedSetCalls)
+        assertEquals(12L, processor.speedVolumeSequence())
+        assertEquals(speed.linearGain, bindings.speedTargetGain, 0.0)
+        processor.close()
+    }
+
+    @Test
     fun seatRelativeDelayIsExposedSeparatelyFromCommonAlgorithmicLatency() {
         val processor = requireNotNull(
             NativeDspProcessor.createOrNull(
@@ -471,8 +520,13 @@ class NativeDspProcessorTest {
         private val createHandle: Long = 42L,
         private val processStatus: Int = 0,
         private val interchannelRelativeDelayFrames: Double = 0.0,
+        private var speedFailuresRemaining: Int = 0,
     ) : NativeDspBindings {
         var processCalls = 0
+        var speedSetCalls = 0
+        var lastSpeedImmediate: Boolean? = null
+        var speedCurrentGain = 1.0
+        var speedTargetGain = 1.0
         var lastFrames = 0
         var lastChannels = 0
         var destroyedHandle: Long? = null
@@ -572,6 +626,22 @@ class NativeDspProcessorTest {
             createdHarmonic = harmonicValues.copyOf()
             return createHandle
         }
+
+        override fun setSpeedVolume(handle: Long, gain: Double, immediate: Boolean): Boolean {
+            speedSetCalls++
+            lastSpeedImmediate = immediate
+            if (speedFailuresRemaining > 0) {
+                speedFailuresRemaining--
+                return false
+            }
+            speedTargetGain = gain
+            if (immediate) speedCurrentGain = gain
+            return true
+        }
+
+        override fun speedVolumeCurrentGain(handle: Long): Double = speedCurrentGain
+
+        override fun speedVolumeTargetGain(handle: Long): Double = speedTargetGain
 
         override fun process(
             handle: Long,

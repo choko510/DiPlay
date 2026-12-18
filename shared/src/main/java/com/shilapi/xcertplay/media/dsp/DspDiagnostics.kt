@@ -1,6 +1,7 @@
 package com.shilapi.xcertplay.media.dsp
 
-internal data class DspDiagnosticsSnapshot(
+data class DspDiagnosticsSnapshot(
+    val available: Boolean = false,
     val processedFrames: Long = 0,
     val processedBlocks: Long = 0,
     val incompleteFrameBytes: Long = 0,
@@ -16,8 +17,30 @@ internal data class DspDiagnosticsSnapshot(
     val outputPeakR: Double = 0.0,
     val outputRmsL: Double = 0.0,
     val outputRmsR: Double = 0.0,
+    val preLimiterPeakL: Double = 0.0,
+    val preLimiterPeakR: Double = 0.0,
+    val postLimiterPeakL: Double = 0.0,
+    val postLimiterPeakR: Double = 0.0,
+    val postSpeedPeakL: Double = 0.0,
+    val postSpeedPeakR: Double = 0.0,
+    val finalPeakL: Double = 0.0,
+    val finalPeakR: Double = 0.0,
+    val limiterReductionDb: Double = 0.0,
+    val clippingPreLimiter: Long = 0,
+    val clippingPostLimiter: Long = 0,
+    val clippingPostSpeed: Long = 0,
+    val clippingFinal: Long = 0,
+    val budgetOverruns: Long = 0,
     val nativeProcessUs: DspTimingSummary = DspTimingSummary(),
     val pipelineProcessUs: DspTimingSummary = DspTimingSummary(),
+    val audioPath: String? = null,
+    val ownerToken: Long? = null,
+    val dspEnabled: Boolean? = null,
+    val speedEnabled: Boolean? = null,
+    val fallbackActive: Boolean? = null,
+    val audioTrackRebuilds: Long? = null,
+    val dspGraphRebuilds: Long? = null,
+    val underrunCount: Long? = null,
 ) {
     companion object {
         val EMPTY = DspDiagnosticsSnapshot()

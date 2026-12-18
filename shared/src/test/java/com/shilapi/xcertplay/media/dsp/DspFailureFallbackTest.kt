@@ -64,6 +64,126 @@ class DspFailureFallbackTest {
         renderer.close()
     }
 
+    @Test
+    fun audioRendererCloseUnregistersAudioPathDiagnostics() {
+        var registeredSource: (() -> DspDiagnosticsSnapshot?)? = null
+        val provider = object : DspConfigProvider {
+            override fun snapshot(): DspRuntimeConfig = DspRuntimeConfig(enabled = true)
+            override fun registerAudioPathDiagnostics(source: () -> DspDiagnosticsSnapshot?): java.io.Closeable {
+                registeredSource = source
+                return java.io.Closeable { if (registeredSource === source) registeredSource = null }
+            }
+            override fun audioPathDiagnostics(): DspDiagnosticsSnapshot? = registeredSource?.invoke()
+        }
+        val format = AudioFormat(
+            codec = AudioCodecKind.LPCM,
+            sampleRate = 48_000,
+            channels = 2,
+            payloadType = 100,
+            audioType = "media",
+        )
+        val classification = AudioStreamClassifier.classify(
+            audioType = format.audioType,
+            payloadType = format.payloadType,
+            mappingMode = AudioChannelMappingMode.MOBILE_COMPATIBLE,
+            navigationRoute = NavigationAudioRoute.FULL_BAND,
+        )
+        val renderer = AudioRenderer(
+            format = format,
+            classification = classification,
+            dspRuntimeConfig = DspRuntimeConfig(enabled = true),
+            dspConfigProvider = provider,
+            advancedAudioChannelMapping = false,
+            navigationAudioRoute = NavigationAudioRoute.FULL_BAND,
+            transport = "wired",
+            audioManager = null,
+            mediaBufferMillis = 300,
+            report = {},
+        )
+
+        assertNotNull("MEDIA renderer registers audio path diagnostics", provider.audioPathDiagnostics())
+        renderer.close()
+        assertNull("closing renderer unregisters audio path diagnostics", provider.audioPathDiagnostics())
+    }
+
+    @Test
+    fun liveCrossfadeFromPipelineFailureStartsFallbackRamp() {
+        val format = AudioFormat(
+            codec = AudioCodecKind.LPCM,
+            sampleRate = 48_000,
+            channels = 2,
+            payloadType = 100,
+            audioType = "media",
+        )
+        val classification = AudioStreamClassifier.classify(
+            audioType = format.audioType,
+            payloadType = format.payloadType,
+            mappingMode = AudioChannelMappingMode.MOBILE_COMPATIBLE,
+            navigationRoute = NavigationAudioRoute.FULL_BAND,
+        )
+        val renderer = AudioRenderer(
+            format = format,
+            classification = classification,
+            dspRuntimeConfig = DspRuntimeConfig(enabled = true),
+            advancedAudioChannelMapping = false,
+            navigationAudioRoute = NavigationAudioRoute.FULL_BAND,
+            transport = "wired",
+            audioManager = null,
+            mediaBufferMillis = 300,
+            report = {},
+        )
+        try {
+            val audioFormat = DspAudioFormat(48_000, 2)
+            val failingFrom = DspPcmPipeline(audioFormat, AttenuatedFailingDspProcessor(audioFormat, currentGain = 0.6))
+            val targetTo = DspPcmPipeline(audioFormat, IdentityDspProcessor(audioFormat))
+            renderer.dspPipeline = failingFrom
+
+            val liveFadeFromField = AudioRenderer::class.java.getDeclaredField("liveFadeFrom").apply { isAccessible = true }
+            val liveFadeToField = AudioRenderer::class.java.getDeclaredField("liveFadeTo").apply { isAccessible = true }
+            val liveUpdateFormatField = AudioRenderer::class.java.getDeclaredField("liveUpdateFormat").apply { isAccessible = true }
+            val liveFadeInProgressField = AudioRenderer::class.java.getDeclaredField("liveFadeInProgress").apply { isAccessible = true }
+            val fallbackRampField = AudioRenderer::class.java.getDeclaredField("fallbackRamp").apply { isAccessible = true }
+
+            liveFadeFromField.set(renderer, failingFrom)
+            liveFadeToField.set(renderer, targetTo)
+            liveUpdateFormatField.set(renderer, audioFormat)
+            liveFadeInProgressField.set(renderer, true)
+
+            val source = ByteArray(16)
+            val handled = renderer.writeDspIfAvailable(
+                source = source,
+                offset = 0,
+                length = source.size,
+                encoding = DspPcmEncoding.PCM16,
+                sourceSample = 0L,
+            )
+
+            assertFalse(handled)
+            assertNull(renderer.dspPipeline)
+            val ramp = fallbackRampField.get(renderer) as com.shilapi.xcertplay.media.PcmFallbackRamp
+            org.junit.Assert.assertTrue(
+                "live crossfade failure must start fallback ramp from compensated gain",
+                ramp.currentAttenuationDb() > 4.0,
+            )
+        } finally {
+            renderer.close()
+        }
+    }
+
+    private class AttenuatedFailingDspProcessor(
+        override val format: DspAudioFormat,
+        private val currentGain: Double,
+    ) : DspProcessor {
+        private val result = DspProcessResult()
+        override val latencyFrames: Int = 0
+        override fun speedVolumeCurrentGain(): Double = currentGain
+        override fun process(input: ByteBuffer, output: ByteBuffer, frames: Int): DspProcessResult =
+            result.failure(frames, latencyFrames, DspBypassReason.NATIVE_FAILURE, errorCode = 1)
+        override fun reset() = Unit
+        override fun diagnostics(): DspDiagnosticsSnapshot = DspDiagnosticsSnapshot.EMPTY
+        override fun close() = Unit
+    }
+
     private class FailingDspProcessor(override val format: DspAudioFormat) : DspProcessor {
         private val result = DspProcessResult()
         override val latencyFrames: Int = 0

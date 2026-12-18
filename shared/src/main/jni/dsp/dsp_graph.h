@@ -13,6 +13,7 @@
 #include "dsp_macro.h"
 #include "dsp_smart_loudness.h"
 #include "dsp_dynamic_bass.h"
+#include "dsp_speed_comp.h"
 
 #include <stddef.h>
 #include <stdatomic.h>
@@ -67,6 +68,7 @@ typedef struct {
     dsp_macro macro;
     dsp_smart_loudness smart_loudness;
     dsp_dynamic_bass dynamic_bass;
+    dsp_speed_comp speed_comp;
     double pending_studio_gain_db;
     float pending_studio_gain_linear;
     int studio_gain_refund_pending;
@@ -122,6 +124,9 @@ int dsp_graph_apply_hot(
     const dsp_dynamics_hot_params *dynamics_params,
     const dsp_dynamic_eq_hot_update *dynamic_eq_update);
 int dsp_graph_hot_transition_pending(const dsp_graph *graph);
+int dsp_graph_set_speed_comp_config(dsp_graph *graph, const dsp_speed_comp_config *config);
+int dsp_graph_ramp_speed_comp_gain(dsp_graph *graph, double linear_gain);
+void dsp_graph_get_speed_comp_gains(const dsp_graph *graph, double *current, double *target);
 int dsp_graph_apply_preamp_hot(dsp_graph *graph, double gain_db, double gain_linear);
 int dsp_graph_prepare_local_peq(
     const dsp_graph *graph,
@@ -146,6 +151,18 @@ int dsp_graph_studio_hot_config_is_valid(
     const dsp_dynamic_bass_config *dynamic_bass_config);
 void dsp_graph_reset(dsp_graph *graph);
 void dsp_graph_close(dsp_graph *graph);
+typedef struct {
+    float pre_limiter_peak[2];
+    float post_limiter_peak[2];
+    float post_speed_peak[2];
+    float final_peak[2];
+    float limiter_reduction_db;
+    uint32_t clipping_pre_limiter;
+    uint32_t clipping_post_limiter;
+    uint32_t clipping_post_speed;
+    uint32_t clipping_final;
+} dsp_graph_block_metrics;
+
 void dsp_graph_process(
     dsp_graph *graph,
     const float *input,
@@ -154,5 +171,14 @@ void dsp_graph_process(
     size_t channels,
     uint64_t *non_finite_input,
     uint64_t *non_finite_output);
+void dsp_graph_process_with_metrics(
+    dsp_graph *graph,
+    const float *input,
+    float *output,
+    size_t frames,
+    size_t channels,
+    uint64_t *non_finite_input,
+    uint64_t *non_finite_output,
+    dsp_graph_block_metrics *metrics);
 
 #endif

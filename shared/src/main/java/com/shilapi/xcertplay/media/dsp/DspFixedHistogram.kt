@@ -3,7 +3,7 @@ package com.shilapi.xcertplay.media.dsp
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicLongArray
 
-internal data class DspTimingSummary(
+data class DspTimingSummary(
     val averageUs: Double = 0.0,
     val p50Us: Long = 0,
     val p95Us: Long = 0,

@@ -1884,7 +1884,7 @@ class CarPlayHostActivity : ComponentActivity() {
         val carPlay = FrameLayout(this)
         carPlay.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             val boundsUnchanged = left == oldLeft && top == oldTop && right == oldRight && bottom == oldBottom
-            if (boundsUnchanged && pendingSplitMode == null && !localPaneLayoutPending) return@addOnLayoutChangeListener
+            if (boundsUnchanged && pendingSplitMode == null && !localPaneLayoutPending && pendingLocalPaneViewport == null) return@addOnLayoutChangeListener
             val cause = viewportCauseForCurrentLayout()
             scheduleCurrentCarPlayViewportSize(cause = cause)
             tryApplyPendingLocalPaneViewport()

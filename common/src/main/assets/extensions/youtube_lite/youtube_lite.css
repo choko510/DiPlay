@@ -9,7 +9,7 @@ ytm-cinematic-container-renderer,
   visibility: hidden !important;
 }
 
-/* Avoid expensive backdrop-filter blur passes on Android WebRender. */
+/* Fallback alongside layout.css.backdrop-filter.enabled=false to avoid expensive blur passes on WebRender. */
 *,
 *::before,
 *::after {

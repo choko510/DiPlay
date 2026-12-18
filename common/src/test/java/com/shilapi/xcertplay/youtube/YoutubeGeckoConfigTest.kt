@@ -4,6 +4,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -21,7 +22,7 @@ class YoutubeGeckoConfigTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun configYamlContainsExpectedGeckoPrefs() {
+    fun configYamlContainsExpectedGeckoPrefsAndOmitsNoOps() {
         val target = File(tempFolder.root, "gecko-config.yaml")
         val written = YoutubeGeckoConfig.writeConfigFileTo(target)
         assertNotNull(written)
@@ -42,10 +43,14 @@ class YoutubeGeckoConfigTest {
         assertEquals("1", entries["ui.prefersReducedMotion"])
         assertEquals("1", entries["dom.ipc.processCount"])
         assertEquals("0", entries["browser.sessionhistory.max_total_viewers"])
-        assertEquals("1", entries["accessibility.force_disabled"])
         assertEquals("false", entries["network.prefetch-next"])
         assertEquals("true", entries["network.dns.disablePrefetch"])
         assertEquals("false", entries["toolkit.telemetry.enabled"])
+
+        assertFalse(entries.containsKey("network.predictor.enabled"))
+        assertFalse(entries.containsKey("app.normandy.enabled"))
+        assertFalse(entries.containsKey("dom.ipc.processCount.webIsolated"))
+        assertFalse(entries.containsKey("accessibility.force_disabled"))
     }
 
     @Test
@@ -62,6 +67,12 @@ class YoutubeGeckoConfigTest {
     }
 
     @Test
+    fun writeConfigFileReturnsNullOnIoFailure() {
+        val directoryAsTarget = tempFolder.newFolder("not-a-file")
+        assertNull(YoutubeGeckoConfig.writeConfigFileTo(directoryAsTarget))
+    }
+
+    @Test
     fun runtimeSettingsTuneProcessesGpuAndContentBlockingForSplitPlayback() {
         val configPath = File(tempFolder.root, "gecko-config.yaml").absolutePath
         val settings = YoutubeGeckoConfig.buildRuntimeSettings(configPath)
@@ -70,7 +81,7 @@ class YoutubeGeckoConfigTest {
         assertFalse(settings.consoleOutputEnabled)
         assertEquals(false, settings.fissionEnabled)
         assertEquals(false, settings.extensionsProcessEnabled)
-        assertFalse(settings.isolatedProcessEnabled)
+        assertEquals(false, settings.isolatedProcessEnabled)
         assertEquals(0, settings.glMsaaLevel)
         assertFalse(settings.useMaxScreenDepth)
         assertTrue(settings.lowMemoryDetection)
@@ -81,11 +92,21 @@ class YoutubeGeckoConfigTest {
         assertFalse(settings.inputAutoZoomEnabled)
 
         val cb = settings.contentBlocking
-        assertEquals(ContentBlocking.SafeBrowsing.NONE, cb.safeBrowsingCategories)
-        assertEquals(ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS, cb.cookieBehavior)
+        assertEquals(ContentBlocking.SafeBrowsing.DEFAULT, cb.safeBrowsingCategories)
+        assertEquals(
+            ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
+            cb.cookieBehavior,
+        )
         assertEquals(ContentBlocking.EtpLevel.DEFAULT, cb.enhancedTrackingProtectionLevel)
         assertTrue(cb.antiTrackingCategories and ContentBlocking.AntiTracking.AD != 0)
         assertTrue(cb.antiTrackingCategories and ContentBlocking.AntiTracking.ANALYTIC != 0)
+        assertEquals(0, cb.antiTrackingCategories and ContentBlocking.AntiTracking.SOCIAL)
+    }
+
+    @Test
+    fun runtimeSettingsOmitConfigFilePathWhenNullOrEmpty() {
+        assertNull(YoutubeGeckoConfig.buildRuntimeSettings(null).configFilePath)
+        assertNull(YoutubeGeckoConfig.buildRuntimeSettings("").configFilePath)
     }
 
     @Test
@@ -99,10 +120,13 @@ class YoutubeGeckoConfigTest {
     }
 
     @Test
-    fun youtubeLiteExtensionManifestIsScopedStrictlyToYoutubeHosts() {
-        val manifestFile = File("src/main/assets/extensions/youtube_lite/manifest.json")
-        assertTrue("Expected manifest at ${manifestFile.absolutePath}", manifestFile.isFile)
-        val manifest = JSONObject(manifestFile.readText(Charsets.UTF_8))
+    fun youtubeLiteExtensionManifestTargetsMainWorldOnYoutubeHostsOnly() {
+        val manifestFile = listOf(
+            File("src/main/assets/extensions/youtube_lite/manifest.json"),
+            File("common/src/main/assets/extensions/youtube_lite/manifest.json"),
+        ).firstOrNull { it.isFile }
+        assertNotNull("Expected youtube_lite manifest.json", manifestFile)
+        val manifest = JSONObject(manifestFile!!.readText(Charsets.UTF_8))
 
         val geckoId = manifest
             .getJSONObject("browser_specific_settings")
@@ -112,7 +136,11 @@ class YoutubeGeckoConfigTest {
 
         val contentScripts = manifest.getJSONArray("content_scripts")
         assertEquals(1, contentScripts.length())
-        val matches = contentScripts.getJSONObject(0).getJSONArray("matches")
+        val entry = contentScripts.getJSONObject(0)
+        assertEquals("MAIN", entry.getString("world"))
+        assertEquals("document_start", entry.getString("run_at"))
+
+        val matches = entry.getJSONArray("matches")
         val matchList = (0 until matches.length()).map { matches.getString(it) }
         assertTrue(matchList.contains("https://m.youtube.com/*"))
         assertTrue(matchList.contains("https://www.youtube.com/*"))

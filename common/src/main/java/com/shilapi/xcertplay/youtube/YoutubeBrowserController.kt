@@ -112,9 +112,14 @@ internal class YoutubeBrowserController(
             view.setSession(newSession)
             view.coverUntilFirstPaint(Color.BLACK)
             newSession.setActive(active)
-            pageReadyTraceCookie = SplitPerformanceTracer.beginAsync("diplay.gecko.page_ready")
-            SplitPerformanceTracer.increment(SplitPerformanceCounter.YOUTUBE_LOAD_URI_CALLS)
-            newSession.loadUri(YOUTUBE_URL)
+            YoutubeGeckoRuntimeProvider.whenYoutubeLiteReady(geckoRuntime) {
+                if (primarySession !== newSession || lifecycle == YoutubeBrowserLifecycle.DESTROYED || !newSession.isOpen) {
+                    return@whenYoutubeLiteReady
+                }
+                pageReadyTraceCookie = SplitPerformanceTracer.beginAsync("diplay.gecko.page_ready")
+                SplitPerformanceTracer.increment(SplitPerformanceCounter.YOUTUBE_LOAD_URI_CALLS)
+                newSession.loadUri(YOUTUBE_URL)
+            }
             Log.i(TAG, "Gecko session opened profile=${deviceProfile.profileKey.take(LOG_PROFILE_PREFIX_LENGTH)}")
         } catch (_: RuntimeException) {
             onOpenFailed()

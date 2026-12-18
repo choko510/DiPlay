@@ -55,6 +55,8 @@ class DiPlayActivity : ComponentActivity() {
     private var pendingWirelessAutoGeneration: Long? = null
     private var phoneDialogShowing = false
     private var firstResume = true
+    private var launchOrigin = DiPlayLaunchOrigin.APP_START
+    private var activityResumed = false
     private var autoConnectLaunchKey = ""
     private var autoConnectPending = true
     private var autoConnectLaunchSource = AutoConnectSource.APP_LAUNCH
@@ -158,6 +160,7 @@ class DiPlayActivity : ComponentActivity() {
         }
         pendingUsbLaunchFromNotification =
             intent.getBooleanExtra(IphoneUsbAutoLaunchNotification.EXTRA_OPEN_CONNECTED_IPHONE, false)
+        launchOrigin = resolveLaunchOrigin(intent)
         page = savedInstanceState?.getString("page") ?: intent.getStringExtra("page") ?: "home"
         returnToMenu = savedInstanceState
             ?.takeIf { it.containsKey(EXTRA_RETURN_TO_MENU) }
@@ -208,9 +211,7 @@ class DiPlayActivity : ComponentActivity() {
             override fun handleOnBackPressed() {
                 when {
                     returnToMenu && page == "settings" -> finish()
-                    page != "home" -> {
-                        showInternalPage(if (returnToMenu) "settings" else "home")
-                    }
+                    page != "home" -> showPage(if (returnToMenu) "settings" else "home")
                     else -> {
                         AutoDisplayDispatcher.onUserLeftApp()
                         isEnabled = false
@@ -226,8 +227,8 @@ class DiPlayActivity : ComponentActivity() {
         super.onNewIntent(intent); setIntent(intent)
         pendingUsbLaunchFromNotification =
             intent.getBooleanExtra(IphoneUsbAutoLaunchNotification.EXTRA_OPEN_CONNECTED_IPHONE, false)
-        returnToMenu = intent.getBooleanExtra(EXTRA_RETURN_TO_MENU, false)
-        page = intent.getStringExtra("page") ?: "home"; render()
+        launchOrigin = resolveLaunchOrigin(intent)
+        showPage(intent.getStringExtra("page") ?: "home", intent.getBooleanExtra(EXTRA_RETURN_TO_MENU, false))
         handleWirelessRecovery()
         maybeRenewAutoConnectLaunchKey(intent)
         autoConnectLaunchSource = if (intent.getBooleanExtra(BootAutoStart.EXTRA_AUTO_START_ON_BOOT, false)) {
@@ -274,23 +275,54 @@ class DiPlayActivity : ComponentActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) { super.onConfigurationChanged(newConfig); render() }
     override fun onResume() {
         super.onResume(); handler.removeCallbacks(tick); handler.post(tick)
+        activityResumed = true
+        DiPlayUiFocus.resumed(this, currentSurface())
         // Back from the car settings: refresh the car hotspot reminder on the home page.
         if (!firstResume && page == "home") render()
         firstResume = false
+        val explicitUsbRequest = pendingUsbLaunchFromNotification ||
+            intent.getBooleanExtra(IphoneUsbAutoLaunchNotification.EXTRA_OPEN_CONNECTED_IPHONE, false)
+        if (explicitUsbRequest && setupError == null && handleUsbAutoLaunchRequest()) {
+            autoConnectPending = false
+            autoConnect.noteHandledExternally(autoConnectLaunchSource)
+            return
+        }
         recoverStalePendingAutoRequest()
+        var handledLaunch = false
         if (autoConnectPending) {
             autoConnectPending = false
-            evaluateAutoConnect(autoConnectLaunchSource)
+            handledLaunch = evaluateAutoConnect(autoConnectLaunchSource)
         } else {
             resumeAutoConnectRetry()
         }
         restorePendingPhoneSelection()
+        if (!handledLaunch) resumeDeferredHostLaunches()
     }
+
+    override fun onStop() {
+        if (isChangingConfigurations) {
+            DiPlayUiFocus.announceReturn(this, currentSurface())
+        }
+        DiPlayUiFocus.stopped(this)
+        super.onStop()
+    }
+
     override fun onPause() {
         handler.removeCallbacks(tick)
         cancelAutoConnectRetryCallback()
+        activityResumed = false
+        if (isFinishing) {
+            // finish() returns to the menu (or leaves DiPlay) without the parent resuming first.
+            DiPlayUiFocus.announceReturn(
+                this,
+                if (returnToMenu) DiPlaySurface.MENU else DiPlaySurface.NONE,
+            )
+        } else {
+            DiPlayUiFocus.paused(this)
+        }
         super.onPause()
     }
+
     override fun onDestroy() {
         cancelAutoConnectRetryCallback()
         if (!isChangingConfigurations) autoConnect.onForegroundGone()
@@ -312,7 +344,7 @@ class DiPlayActivity : ComponentActivity() {
             } else if (returnToMenu && page == "settings") {
                 finish()
             } else {
-                showInternalPage(if (returnToMenu) "settings" else "home")
+                showPage(if (returnToMenu) "settings" else "home")
             }
         }, LinearLayout.LayoutParams(dp(130), dp(56)))
         content.addView(header)
@@ -371,7 +403,7 @@ class DiPlayActivity : ComponentActivity() {
         }
         right.addView(button(getString(R.string.ui_connect_usb), false) { connect(false) }, matchButton())
         right.addView(label(getString(R.string.ui_usb_instructions), 14, MUTED).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(10), dp(8), dp(24)) })
-        right.addView(button(getString(R.string.ui_settings), false) { showInternalPage("settings") }, matchButton())
+        right.addView(button(getString(R.string.ui_settings), false) { showPage("settings") }, matchButton())
         right.addView(label(getString(R.string.ui_settings_teaser), 14, MUTED).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(24)) })
         right.addView(label(getString(R.string.ui_public_preview_version, version()), 12, MUTED).apply { letterSpacing = .08f })
         if (wide) {
@@ -399,12 +431,6 @@ class DiPlayActivity : ComponentActivity() {
         content.addView(body)
     }
 
-    private fun showInternalPage(next: String) {
-        if (next != "home") AutoDisplayDispatcher.onInternalNavigation()
-        page = next
-        render()
-    }
-
     private fun settings(content: LinearLayout) {
         content.addView(label(getString(R.string.ui_settings_title), 34, TEXT, true))
         content.addView(label(getString(R.string.ui_settings_description), 17, MUTED).apply { setPadding(0, dp(8), 0, dp(24)) })
@@ -413,7 +439,10 @@ class DiPlayActivity : ComponentActivity() {
             card.addView(label(getString(R.string.dsp_settings_entry_description), 15, MUTED))
             card.addView(
                 button(getString(R.string.dsp_settings_entry_button), false) {
-                    startActivity(Intent(this, DspSettingsActivity::class.java))
+                    val opened = navigateFrom(this, DiPlaySurface.DSP_SETTINGS) {
+                        startActivity(Intent(this, DspSettingsActivity::class.java))
+                    }
+                    if (!opened) toast(getString(R.string.menu_settings_failed))
                 },
                 matchButton(12, 60),
             )
@@ -456,7 +485,7 @@ class DiPlayActivity : ComponentActivity() {
             card.addView(button(getString(R.string.ui_wireless_help), false) { wirelessHelp() }, matchButton(10, 60))
         }
         section(content, getString(R.string.ui_about_diagnostics)) { card ->
-            card.addView(button(getString(R.string.ui_about_diplay), false) { showInternalPage("about") }, matchButton(0, 60))
+            card.addView(button(getString(R.string.ui_about_diplay), false) { showPage("about") }, matchButton(0, 60))
             if (NcmDiagnosticProfileStore.isDebuggable(this)) {
                 val profileLabels = mapOf(
                     NcmDiagnosticProfile.AUTO to R.string.host_ncm_profile_current,
@@ -560,13 +589,22 @@ class DiPlayActivity : ComponentActivity() {
                     button(getString(R.string.ui_iphone_usb_autolaunch_open_connected), false) {
                         if (candidates.size != 1) {
                             toast(getString(R.string.ui_iphone_usb_autolaunch_ambiguous))
-                        } else if (!IphoneUsbAutoLaunchDispatcher.dispatch(
-                                this,
-                                candidates.single().identity,
-                                IphoneUsbAutoLaunchSource.SETTINGS,
-                            )
-                        ) {
-                            toast(getString(R.string.ui_iphone_usb_autolaunch_open_failed))
+                        } else {
+                            val token = DiPlayUiFocus.navigatingTo(this, DiPlaySurface.CARPLAY_HOST)
+                            val dispatched = try {
+                                IphoneUsbAutoLaunchDispatcher.dispatch(
+                                    this,
+                                    candidates.single().identity,
+                                    IphoneUsbAutoLaunchSource.SETTINGS,
+                                )
+                            } catch (error: RuntimeException) {
+                                DiPlayUiFocus.cancelNavigation(this, token)
+                                throw error
+                            }
+                            if (!dispatched) {
+                                DiPlayUiFocus.cancelNavigation(this, token)
+                                toast(getString(R.string.ui_iphone_usb_autolaunch_open_failed))
+                            }
                         }
                     },
                     matchButton(8, 60),
@@ -592,8 +630,16 @@ class DiPlayActivity : ComponentActivity() {
                 toast(getString(R.string.ui_iphone_usb_autolaunch_disabled))
                 return true
             }
-        } else if (!IphoneUsbAutoLaunchSettings.isOperationallyEnabled(this)) {
-            return false
+        } else {
+            if (!IphoneUsbAutoLaunchSettings.isOperationallyEnabled(this)) return false
+            // Opening DiPlay settings or the menu is not a request to bring CarPlay back.
+            if (!DiPlayLaunchIntentPolicy.shouldAutoLaunchUsbOnResume(launchOrigin)) {
+                android.util.Log.i(
+                    "xcertplay-usb-auto",
+                    "event=APPLE_USB_AUTO_ATTACH source=foreground result=suppressed_for_user_navigation",
+                )
+                return false
+            }
         }
         if (setupError != null) return explicitlyRequested
         val candidates = IphoneUsbAutoLaunchSettings.connectedCandidates(this)
@@ -614,7 +660,10 @@ class DiPlayActivity : ComponentActivity() {
     }
 
     private fun autoConnectEligible(): Boolean =
-        page == "home" && !returnToMenu && intent.getStringExtra("page") == null
+        page == "home" &&
+            !returnToMenu &&
+            intent.getStringExtra("page") == null &&
+            DiPlayLaunchIntentPolicy.shouldAutoConnectOnResume(launchOrigin)
 
     private fun currentAutoConnectTransport(): AutoConnectTransport =
         if (AirPlayPersistence.loadWirelessEnabled(this)) {
@@ -699,13 +748,14 @@ class DiPlayActivity : ComponentActivity() {
         phoneDialogShowing = false
     }
 
-    private fun evaluateAutoConnect(source: AutoConnectSource) {        if (!autoConnectEligible()) {
+    private fun evaluateAutoConnect(source: AutoConnectSource): Boolean {
+        if (!autoConnectEligible()) {
             autoConnect.noteNotRequested(source, currentAutoConnectTransport())
-            return
+            return false
         }
         if (setupError == null && handleUsbAutoLaunchRequest()) {
             autoConnect.noteHandledExternally(source)
-            return
+            return true
         }
         val transport = currentAutoConnectTransport()
         val outcome = autoConnect.request(
@@ -713,6 +763,10 @@ class DiPlayActivity : ComponentActivity() {
             currentAutoConnectConditions(),
         )
         handleAutoConnectOutcome(outcome)
+        return outcome is AutoConnectOutcome.Start ||
+            (outcome is AutoConnectOutcome.Skip &&
+                (outcome.reason == AutoConnectSkipReason.SESSION_EXISTS ||
+                    outcome.reason == AutoConnectSkipReason.SESSION_TRANSITIONING))
     }
 
     private fun resumeAutoConnectRetry() {
@@ -773,6 +827,44 @@ class DiPlayActivity : ComponentActivity() {
     private fun cancelAutoConnectRetryCallback() {
         autoConnectRetry?.let(handler::removeCallbacks)
         autoConnectRetry = null
+    }
+
+    private fun resolveLaunchOrigin(intent: Intent?): DiPlayLaunchOrigin = DiPlayLaunchIntentPolicy.origin(
+        page = intent?.getStringExtra("page"),
+        returnToMenu = intent?.getBooleanExtra(EXTRA_RETURN_TO_MENU, false) == true,
+        openConnectedIphone = intent
+            ?.getBooleanExtra(IphoneUsbAutoLaunchNotification.EXTRA_OPEN_CONNECTED_IPHONE, false) == true,
+    )
+
+    private fun currentSurface(): DiPlaySurface =
+        if (page == "home") DiPlaySurface.HOME else DiPlaySurface.SETTINGS
+
+    /**
+     * Single entry point for every page change inside this Activity. The focus tracker must follow
+     * the visible page even though onResume() is not called again.
+     */
+    private fun showPage(nextPage: String, nextReturnToMenu: Boolean = returnToMenu) {
+        if (nextPage != "home") AutoDisplayDispatcher.onInternalNavigation()
+        val destinationChanged = nextPage != page || nextReturnToMenu != returnToMenu
+        page = nextPage
+        returnToMenu = nextReturnToMenu
+        if (destinationChanged) render() else refreshStatus()
+        if (activityResumed) {
+            DiPlayUiFocus.resumed(this, currentSurface())
+            resumeDeferredHostLaunches()
+        }
+    }
+
+    /**
+     * A host launch that was held while settings owned the display is safe to replay on the home
+     * page; the settings pages stay protected.
+     */
+    private fun resumeDeferredHostLaunches() {
+        if (setupError != null) return
+        if (currentSurface() != DiPlaySurface.HOME) return
+        IphoneUsbAutoLaunchDispatcher.resumeDeferred(this)
+        CarPlayUsbAttachDispatcher.resume(this)
+        CarPlayHostRestartQueue.resume(this)
     }
 
     private fun carPlayNameControl(parent: LinearLayout) {
@@ -848,7 +940,10 @@ class DiPlayActivity : ComponentActivity() {
                         if (CarPlayBackgroundSession.hasSession()) {
                             startService(Intent(this, DiPlaySessionService::class.java))
                         }
-                        if (Build.VERSION.SDK_INT < 33) recreate()
+                        if (Build.VERSION.SDK_INT < 33) {
+                            DiPlayUiFocus.navigatingTo(this, currentSurface())
+                            recreate()
+                        }
                     }
                 }
                 .setNegativeButton(getString(R.string.ui_cancel), null)
@@ -1106,24 +1201,29 @@ class DiPlayActivity : ComponentActivity() {
             autoConnectGeneration = autoGeneration,
             displayGeneration = displayGeneration,
         ).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-        return try {
+        val launched = navigateFrom(
+            this,
+            DiPlaySurface.CARPLAY_HOST,
+            onFailure = { error ->
+                Log.w(TAG, "AUTO_CONNECT event=HOST_LAUNCH_FAILED error=${error.javaClass.simpleName}")
+                if (autoGeneration != null) {
+                    handleAutoConnectOutcome(
+                        autoConnect.onHostLaunchFailed(
+                            autoGeneration,
+                            AutoConnectFailure.HOST_ACTIVITY_UNAVAILABLE,
+                        ),
+                    )
+                } else if (!isFinishing && !isDestroyed) {
+                    toast(getString(R.string.ui_carplay_launch_failed))
+                }
+            },
+        ) {
             startActivity(intent)
-            if (autoGeneration != null) autoConnect.onHostLaunchDispatched(autoGeneration)
-            true
-        } catch (error: RuntimeException) {
-            Log.w(TAG, "AUTO_CONNECT event=HOST_LAUNCH_FAILED error=${error.javaClass.simpleName}")
-            if (autoGeneration != null) {
-                handleAutoConnectOutcome(
-                    autoConnect.onHostLaunchFailed(
-                        autoGeneration,
-                        AutoConnectFailure.HOST_ACTIVITY_UNAVAILABLE,
-                    ),
-                )
-            } else if (!isFinishing && !isDestroyed) {
-                toast(getString(R.string.ui_carplay_launch_failed))
-            }
-            false
         }
+        if (launched && autoGeneration != null) {
+            autoConnect.onHostLaunchDispatched(autoGeneration)
+        }
+        return launched
     }
     private fun choosePhone(autoGeneration: Long? = null) {
         if (phoneDialogShowing) return
@@ -1209,7 +1309,7 @@ class DiPlayActivity : ComponentActivity() {
 
     private fun handleWirelessRecovery() {
         if (page != "wireless-recovery") return
-        page = "home"; render()
+        showPage("home")
         confirmWirelessReset()
     }
 

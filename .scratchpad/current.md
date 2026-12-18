@@ -1,4 +1,6 @@
-# 現在の状況 — 自動接続と自動前面表示 PR #82
+# 現在の状況
+
+## PR #82 — 自動接続と自動前面表示
 
 - 対象：[PR #82](https://github.com/choko510/DiPlay/pull/82) / `fix/auto-connect-reliability`。base `main`、Draft・未マージ。
 - 自動接続の要求・重複排除・権限待機・上限付き再試行・明示的切断の抑制は `AutoConnectCoordinator` のまま。表示だけを `AutoDisplayCoordinator`（純粋状態機械）と `AutoDisplayDispatcher`（main Handler/Activity起動）に分離し、接続・Controller・AirPlay・USB/Bluetoothへ触れない。

@@ -97,12 +97,31 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          DIPLAY_MFI_IDENTITY_PK8_BASE64: ${{ secrets.DIPLAY_MFI_IDENTITY_PK8_BASE64 }}
+          DIPLAY_MFI_CERTIFICATE_P7B_BASE64: ${{ secrets.DIPLAY_MFI_CERTIFICATE_P7B_BASE64 }}
         run: |
           set -euo pipefail
 
+          keystore_path=""
+          auth_assets_dir=""
+          cleanup() {
+            [[ -n "$keystore_path" ]] && rm -f "$keystore_path"
+            [[ -n "$auth_assets_dir" ]] && rm -rf "$auth_assets_dir"
+          }
+          trap cleanup EXIT
+
+          if [[ -n "${DIPLAY_MFI_IDENTITY_PK8_BASE64:-}" && -n "${DIPLAY_MFI_CERTIFICATE_P7B_BASE64:-}" ]]; then
+            auth_assets_dir="${RUNNER_TEMP}/diplay-auth-assets"
+            mkdir -p "${auth_assets_dir}/offline-mfi"
+            chmod 700 "$auth_assets_dir" "${auth_assets_dir}/offline-mfi"
+            printf '%s' "$DIPLAY_MFI_IDENTITY_PK8_BASE64" | base64 --decode > "${auth_assets_dir}/offline-mfi/identity.pk8"
+            printf '%s' "$DIPLAY_MFI_CERTIFICATE_P7B_BASE64" | base64 --decode > "${auth_assets_dir}/offline-mfi/certificate.p7b"
+            chmod 600 "${auth_assets_dir}/offline-mfi/identity.pk8" "${auth_assets_dir}/offline-mfi/certificate.p7b"
+            export DIPLAY_AUTH_ASSETS_DIR="$auth_assets_dir"
+          fi
+
           if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" && -n "${ANDROID_KEYSTORE_PASSWORD:-}" && -n "${ANDROID_KEY_ALIAS:-}" && -n "${ANDROID_KEY_PASSWORD:-}" ]]; then
             keystore_path="${RUNNER_TEMP}/release-keystore.jks"
-            trap 'rm -f "$keystore_path"' EXIT
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
             export ANDROID_KEYSTORE_PATH="$keystore_path"
             echo "variant=release" >> "$GITHUB_OUTPUT"

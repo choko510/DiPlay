@@ -2,16 +2,11 @@
   'use strict';
 
   const AV1_REGEX = /\bav01\b/i;
-  const AVC_REGEX = /\bavc1\b/i;
   const MAX_SPLIT_HEIGHT = 720;
   const MAX_SPLIT_FPS = 31;
 
   function isAv1Type(type) {
     return typeof type === 'string' && AV1_REGEX.test(type);
-  }
-
-  function isAvcType(type) {
-    return typeof type === 'string' && AVC_REGEX.test(type);
   }
 
   function isFullscreen() {
@@ -50,7 +45,7 @@
   }
 
   // Guide YouTube ABR toward <=30fps and <=720p while in split pane without breaking fullscreen,
-  // manual quality selection, or EME/Widevine fields (configuration, keySystemAccess).
+  // manual quality selection, hardware capability reporting, or EME/Widevine fields.
   try {
     const mc = navigator && navigator.mediaCapabilities;
     if (mc && typeof mc.decodingInfo === 'function') {
@@ -78,12 +73,6 @@
               powerEfficient: false,
             });
           }
-          if (isAvcType(contentType)) {
-            return Object.assign({}, info, {
-              smooth: true,
-              powerEfficient: true,
-            });
-          }
           return info;
         });
       };
@@ -96,14 +85,12 @@
   function pauseFeedPreviewVideo(node) {
     if (!node || node.tagName !== 'VIDEO') return;
     try {
-      // Check preview containers first because m.youtube.com nests .html5-video-player inside previews.
+      // Check preview containers directly because m.youtube.com nests .html5-video-player inside previews.
       if (node.closest && node.closest('ytm-video-preview, #video-preview, ytm-inline-player-overlay-renderer')) {
         node.muted = true;
         node.autoplay = false;
         node.pause();
-        return;
       }
-      if (node.closest && node.closest('#movie_player, .html5-video-player')) return;
     } catch (_) {
       // Ignore detached nodes.
     }

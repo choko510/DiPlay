@@ -56,6 +56,7 @@ internal class YoutubeBrowserController(
     private var lifecycle = YoutubeBrowserLifecycle.ACTIVE
     private var pageReadyTraceCookie: Int? = null
     private var warmSessionReopenPending = false
+    private var initialLoadPending = false
     private val visiblePaintMeasurement = YoutubeVisiblePaintMeasurement()
     private val visiblePaintResumeState = YoutubeVisiblePaintResumeState()
 
@@ -81,6 +82,15 @@ internal class YoutubeBrowserController(
                 warmSessionReopenPending = true
                 visiblePaintMeasurement.begin()
                 visiblePaintResumeState.beginWarmReopen()
+                if (initialLoadPending) {
+                    val pendingSession = primarySession
+                    val geckoRuntime = runtime
+                    if (pendingSession != null && geckoRuntime != null) {
+                        YoutubeGeckoRuntimeProvider.whenYoutubeLiteReady(geckoRuntime) {
+                            loadInitialYoutubeUri(pendingSession)
+                        }
+                    }
+                }
                 return
             }
             YoutubeBrowserOpenDecision.CREATE_SESSION -> Unit
@@ -112,13 +122,9 @@ internal class YoutubeBrowserController(
             view.setSession(newSession)
             view.coverUntilFirstPaint(Color.BLACK)
             newSession.setActive(active)
+            initialLoadPending = true
             YoutubeGeckoRuntimeProvider.whenYoutubeLiteReady(geckoRuntime) {
-                if (primarySession !== newSession || lifecycle == YoutubeBrowserLifecycle.DESTROYED || !newSession.isOpen) {
-                    return@whenYoutubeLiteReady
-                }
-                pageReadyTraceCookie = SplitPerformanceTracer.beginAsync("diplay.gecko.page_ready")
-                SplitPerformanceTracer.increment(SplitPerformanceCounter.YOUTUBE_LOAD_URI_CALLS)
-                newSession.loadUri(YOUTUBE_URL)
+                loadInitialYoutubeUri(newSession)
             }
             Log.i(TAG, "Gecko session opened profile=${deviceProfile.profileKey.take(LOG_PROFILE_PREFIX_LENGTH)}")
         } catch (_: RuntimeException) {
@@ -484,7 +490,29 @@ internal class YoutubeBrowserController(
         Log.w(TAG, "Gecko session could not open")
     }
 
+    private fun loadInitialYoutubeUri(targetSession: GeckoSession) {
+        if (
+            !initialLoadPending ||
+            primarySession !== targetSession ||
+            lifecycle != YoutubeBrowserLifecycle.ACTIVE ||
+            !targetSession.isOpen
+        ) {
+            return
+        }
+        initialLoadPending = false
+        try {
+            pageReadyTraceCookie = SplitPerformanceTracer.beginAsync("diplay.gecko.page_ready")
+            SplitPerformanceTracer.increment(SplitPerformanceCounter.YOUTUBE_LOAD_URI_CALLS)
+            targetSession.loadUri(YOUTUBE_URL)
+        } catch (_: RuntimeException) {
+            onOpenFailed()
+        } catch (_: LinkageError) {
+            onOpenFailed()
+        }
+    }
+
     private fun closeSession() {
+        initialLoadPending = false
         finishVisiblePaintMeasurement()
         finishPageReadyTrace()
         val sessions = listOfNotNull(primarySession, popupSession).distinct()

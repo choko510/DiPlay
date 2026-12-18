@@ -11,7 +11,11 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.WebExtension
+import android.os.Looper
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.File
 
@@ -22,7 +26,7 @@ class YoutubeGeckoConfigTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun configYamlContainsExpectedGeckoPrefsAndOmitsNoOps() {
+    fun configYamlContainsAllExpectedGeckoPrefsAndOmitsNoOps() {
         val target = File(tempFolder.root, "gecko-config.yaml")
         val written = YoutubeGeckoConfig.writeConfigFileTo(target)
         assertNotNull(written)
@@ -41,11 +45,17 @@ class YoutubeGeckoConfigTest {
         assertEquals("true", entries["media.hardware-video-decoding.enabled"])
         assertEquals("false", entries["layout.css.backdrop-filter.enabled"])
         assertEquals("1", entries["ui.prefersReducedMotion"])
+        assertEquals("false", entries["gfx.webrender.precache-shaders"])
         assertEquals("1", entries["dom.ipc.processCount"])
         assertEquals("0", entries["browser.sessionhistory.max_total_viewers"])
+        assertEquals("10", entries["browser.sessionhistory.max_entries"])
+        assertEquals("32768", entries["browser.cache.memory.capacity"])
+        assertEquals("32768", entries["image.mem.surfacecache.max_size_kb"])
+        assertEquals("16384", entries["image.mem.decode_bytes_at_a_time"])
         assertEquals("false", entries["network.prefetch-next"])
         assertEquals("true", entries["network.dns.disablePrefetch"])
         assertEquals("false", entries["toolkit.telemetry.enabled"])
+        assertEquals("false", entries["datareporting.healthreport.uploadEnabled"])
 
         assertFalse(entries.containsKey("network.predictor.enabled"))
         assertFalse(entries.containsKey("app.normandy.enabled"))
@@ -100,6 +110,8 @@ class YoutubeGeckoConfigTest {
         assertEquals(ContentBlocking.EtpLevel.DEFAULT, cb.enhancedTrackingProtectionLevel)
         assertTrue(cb.antiTrackingCategories and ContentBlocking.AntiTracking.AD != 0)
         assertTrue(cb.antiTrackingCategories and ContentBlocking.AntiTracking.ANALYTIC != 0)
+        assertTrue(cb.antiTrackingCategories and ContentBlocking.AntiTracking.CRYPTOMINING != 0)
+        assertTrue(cb.antiTrackingCategories and ContentBlocking.AntiTracking.FINGERPRINTING != 0)
         assertEquals(0, cb.antiTrackingCategories and ContentBlocking.AntiTracking.SOCIAL)
     }
 
@@ -120,13 +132,15 @@ class YoutubeGeckoConfigTest {
     }
 
     @Test
-    fun youtubeLiteExtensionManifestTargetsMainWorldOnYoutubeHostsOnly() {
-        val manifestFile = listOf(
-            File("src/main/assets/extensions/youtube_lite/manifest.json"),
-            File("common/src/main/assets/extensions/youtube_lite/manifest.json"),
-        ).firstOrNull { it.isFile }
-        assertNotNull("Expected youtube_lite manifest.json", manifestFile)
-        val manifest = JSONObject(manifestFile!!.readText(Charsets.UTF_8))
+    fun youtubeLiteExtensionManifestAndAssetsTargetMainWorldOnYoutubeHostsOnly() {
+        val extensionDir = listOf(
+            File("src/main/assets/extensions/youtube_lite"),
+            File("common/src/main/assets/extensions/youtube_lite"),
+        ).firstOrNull { it.isDirectory }
+        assertNotNull("Expected youtube_lite extension directory", extensionDir)
+        val manifestFile = File(extensionDir!!, "manifest.json")
+        assertTrue("Expected manifest at ${manifestFile.absolutePath}", manifestFile.isFile)
+        val manifest = JSONObject(manifestFile.readText(Charsets.UTF_8))
 
         val geckoId = manifest
             .getJSONObject("browser_specific_settings")
@@ -145,5 +159,108 @@ class YoutubeGeckoConfigTest {
         assertTrue(matchList.contains("https://m.youtube.com/*"))
         assertTrue(matchList.contains("https://www.youtube.com/*"))
         assertTrue(matchList.none { it.contains("google.com") || it == "<all_urls>" })
+
+        val jsFiles = entry.getJSONArray("js")
+        for (i in 0 until jsFiles.length()) {
+            assertTrue(File(extensionDir, jsFiles.getString(i)).isFile)
+        }
+        val cssFiles = entry.getJSONArray("css")
+        for (i in 0 until cssFiles.length()) {
+            assertTrue(File(extensionDir, cssFiles.getString(i)).isFile)
+        }
+    }
+
+    @Test
+    fun extensionReadinessGateHandlesSyncCompletionWithoutWaitingOrLeaking() {
+        val scheduled = mutableListOf<Runnable>()
+        val gate = YoutubeExtensionReadinessGate(
+            scheduleTimeout = { r, _ -> scheduled += r },
+            cancelTimeout = { r -> scheduled.remove(r) },
+        )
+        var calls = 0
+        gate.whenReady(
+            installAction = { GeckoResult.fromValue(null) },
+            onReady = { calls++ },
+        )
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, calls)
+        assertTrue(gate.isReady)
+        assertTrue(scheduled.isEmpty())
+        assertEquals(0, gate.pendingCallbackCount)
+    }
+
+    @Test
+    fun extensionReadinessGateRemovesCallbackOnTimeoutAndDoesNotDoubleDispatch() {
+        val scheduled = mutableListOf<Runnable>()
+        val gate = YoutubeExtensionReadinessGate(
+            scheduleTimeout = { r, _ -> scheduled += r },
+            cancelTimeout = { r -> scheduled.remove(r) },
+        )
+        val pending = GeckoResult<WebExtension>()
+        var calls = 0
+
+        gate.whenReady(
+            installAction = { pending },
+            onReady = { calls++ },
+        )
+        assertEquals(0, calls)
+        assertEquals(1, scheduled.size)
+        assertEquals(1, gate.pendingCallbackCount)
+
+        // Fire timeout: callback runs once and is removed from pending list so it cannot leak.
+        scheduled.first().run()
+        assertEquals(1, calls)
+        assertEquals(0, gate.pendingCallbackCount)
+
+        // Later completion must not double-invoke the already timed-out callback.
+        pending.complete(null)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, calls)
+        assertTrue(gate.isReady)
+    }
+
+    @Test
+    fun extensionReadinessGateRetriesAfterFailureAndIsolatesCallbackExceptions() {
+        val scheduled = mutableListOf<Runnable>()
+        var failures = 0
+        val gate = YoutubeExtensionReadinessGate(
+            scheduleTimeout = { r, _ -> scheduled += r },
+            cancelTimeout = { r -> scheduled.remove(r) },
+            onFailure = { failures++ },
+        )
+        val firstAttempt = GeckoResult<WebExtension>()
+        var secondCallbackRan = false
+
+        gate.whenReady(
+            installAction = { firstAttempt },
+            onReady = { throw IllegalStateException("boom") },
+        )
+        gate.whenReady(
+            installAction = { firstAttempt },
+            onReady = { secondCallbackRan = true },
+        )
+        firstAttempt.completeExceptionally(RuntimeException("transient"))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(1, failures)
+        assertFalse(gate.isReady)
+        assertTrue(secondCallbackRan)
+        assertEquals(0, gate.pendingCallbackCount)
+        assertTrue(scheduled.isEmpty())
+
+        // Retry after failure should invoke installAction again and succeed.
+        var retryAttempts = 0
+        var retryReadyCalls = 0
+        gate.whenReady(
+            installAction = {
+                retryAttempts++
+                GeckoResult.fromValue(null)
+            },
+            onReady = { retryReadyCalls++ },
+        )
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, retryAttempts)
+        assertEquals(1, retryReadyCalls)
+        assertTrue(gate.isReady)
     }
 }

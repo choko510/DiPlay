@@ -34,10 +34,6 @@ object BplistCodec {
         require(offsetTable in magic.size.toLong()..trailer.toLong() &&
             offsetTable + declaredObjects * offsetSize <= trailer) { "bplist: bad offset table" }
         val numObjects = declaredObjects.toInt()
-        if (limits.dataViews) {
-            limits.offsetEntries -= declaredObjects
-            require(limits.offsetEntries >= 0) { "bplist: nested offset budget exceeded" }
-        }
 
         val offsets = LongArray(numObjects)
         for (index in offsets.indices) {
@@ -147,6 +143,7 @@ object BplistCodec {
                 return nibble
             }
             val sizeMarker = bytes[position].toInt() and 0xff
+            require((sizeMarker ushr 4) == 0x1) { "bplist: count is not an integer" }
             position++
             val intBytes = 1 shl (sizeMarker and 0x0f)
             require(intBytes <= 8) { "bplist: count wider than 8 bytes" }
@@ -183,11 +180,8 @@ object BplistCodec {
             )
             0x4 -> {
                 val count = readCount()
-                if (limits.dataViews) DataSlice(bytes.source, bytes.offset + position, count, limits)
-                else {
-                    charge(limits, count.toLong())
-                    bytes.copyOfRange(position, position + count)
-                }
+                charge(limits, count.toLong())
+                bytes.copyOfRange(position, position + count)
             }
             // UID (keyed archives): its integer value.
             0x8 -> {
@@ -322,7 +316,7 @@ object BplistCodec {
     /** Payload that is copied on every read of an object costs as much of the budget as it is long. */
     private fun charge(limits: Limits, size: Long) {
         // A short string costs one read like any object. Equal keys are stored once, so dictionaries read them often.
-        if (!limits.dataViews && size <= SMALL_PAYLOAD_BYTES) return
+        if (size <= SMALL_PAYLOAD_BYTES) return
         limits.payload -= size
         require(limits.payload >= 0) { "bplist: shared data is read more often than its size allows" }
     }
@@ -337,17 +331,7 @@ object BplistCodec {
         return value
     }
 
-    internal class Limits(var reads: Long, var payload: Long, val dataViews: Boolean = false,
-        var offsetEntries: Long = MAX_READS)
-
-    internal class DataSlice internal constructor(val source: ByteArray, val offset: Int, val size: Int,
-        internal val limits: Limits) {
-        init { require(offset >= 0 && size >= 0 && offset <= source.size - size) }
-        fun copySmallBytes(): ByteArray {
-            require(size <= 256 * 1024) { "bplist: large data must be spooled without copying" }
-            return source.copyOfRange(offset, offset + size)
-        }
-    }
+    internal class Limits(var reads: Long, var payload: Long)
 
     private class Input(val source: ByteArray, val offset: Int = 0, val size: Int = source.size - offset) {
         init { require(offset >= 0 && size >= 0 && offset <= source.size - size) }

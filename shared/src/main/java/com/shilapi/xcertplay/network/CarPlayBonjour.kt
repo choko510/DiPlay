@@ -592,7 +592,7 @@ class CarPlayBonjour(
         val buffered = BufferedInputStream(input)
         while (true) {
             val next = buffered.read()
-            if (next < 0) return if (line.size() == 0) null else line.toString(StandardCharsets.US_ASCII.name())
+            if (next < 0) return if (line.size() == 0) null else line.toString(StandardCharsets.US_ASCII.name()).removeSuffix("\r")
             if (next == '\n'.code) break
             if (line.size() >= MAX_STATUS_LINE_BYTES) {
                 throw IOException("AirPlay control probe status line over $MAX_STATUS_LINE_BYTES bytes")

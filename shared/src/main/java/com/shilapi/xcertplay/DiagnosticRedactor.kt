@@ -8,7 +8,7 @@ object DiagnosticRedactor {
     private val address = Regex("(?<![0-9])(?:[0-9]{1,3}\\.){3}[0-9]{1,3}(?![0-9])")
     private val namedDevice = Regex("(?i)(phone|device|peer|host)?name[=:]")
     private val ipv6 = Regex("(?i)(?:[0-9a-f]{1,4}:)*[0-9a-f]{0,4}::[0-9a-f:]*(?:%[a-z0-9_.-]+)?|(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}")
-    private val connectedDevices = Regex("(?i)connected=\\[.+\\]")
+    private val connectedDevices = Regex("(?i)connected=\\[[^\\]]+\\]")
     private val safeTraceEvent = Regex(
         "TRACE_EVENT stage=(control_rx|control_tx|event_rx|event_tx|setup_response_tx|teardown_rx|" +
             "iap_tunnel_open|iap_tunnel_debug|iap_tunnel_closed) bytes=(0|[1-9][0-9]{0,6})",

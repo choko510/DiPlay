@@ -57,7 +57,6 @@ class Iap2WiredControlClient(
 
         var forwardedFrames = 0
         var carPlayStartSessions = 0
-        var availabilityReplies = 0
         var locationActive = false
         var locationSentLogged = false
         try {
@@ -100,12 +99,14 @@ class Iap2WiredControlClient(
                     CARPLAY_AVAILABILITY -> {
                         onProgress("iap2 rx=0x4300 carplay-availability")
                         onProgress(carPlayAvailabilitySummary(incoming.payload))
-                        if (availabilityReplies >= MAX_CARPLAY_START_SESSION_SENDS) {
+                        // Do not gate 0x4301 on the phone's advertised availability boolean; some iOS
+                        // states report availability=false before receiving StartSession. Still cap
+                        // replies so a misbehaving peer cannot loop StartSession forever.
+                        if (carPlayStartSessions >= MAX_CARPLAY_START_SESSION_SENDS) {
                             onProgress("iap2 0x4301 ignored: maximum CarPlay StartSession sends reached")
                         } else {
                             send(carPlayStartSession(endpoint), deadlineNanos)
                             stage = Iap2WiredControlStage.CARPLAY_START_SENT
-                            availabilityReplies++
                             carPlayStartSessions++
                             onTraceStage(ConnectionTraceStage.CARPLAY_START_SENT)
                             onProgress("iap2 tx=0x4301 carplay-start-session")

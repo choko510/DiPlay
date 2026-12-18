@@ -1007,7 +1007,7 @@ class CarPlayController(
             debugLog(
                 "wireless AirPlay listener attached bind=$hostAddressText " +
                     "port=$listenerPort" +
-                    (if (listenerPort != airPlayConfig.port) " (preferred ${airPlayConfig.port} in use)" else ""),
+                    (if (listenerPort != wirelessAirPlayConfig.port) " (preferred ${wirelessAirPlayConfig.port} in use)" else ""),
             )
             if (isStaleWirelessRun(generation)) {
                 closeWirelessStack(expectedGeneration = generation)

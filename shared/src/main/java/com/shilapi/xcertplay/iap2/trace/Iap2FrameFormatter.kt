@@ -145,7 +145,7 @@ object Iap2FrameFormatter {
             Iap2WireType.OPAQUE -> formatOpaque(payload)
         }
     } catch (_: Exception) {
-        formatOpaque(payload)
+        if (spec.secret || spec.children.hasSecret()) REDACTED else formatOpaque(payload)
     }
 
     // An empty passphrase hides nothing and shows that the network is open.

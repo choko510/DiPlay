@@ -16,6 +16,7 @@ class PairVerify(
     private var clientEphemeralPublicKey: ByteArray? = null
     // Derived from a key the peer chose, so it proves nothing until M4.
     private var handshakeSecret: ByteArray? = null
+    @Volatile
     private var sharedSecret: ByteArray? = null
     private var encryptionKey: ByteArray? = null
     private var keys: ControlKeys? = null

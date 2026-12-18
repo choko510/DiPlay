@@ -6,10 +6,15 @@ import com.shilapi.xcertplay.iap2.message.Iap2WirelessMessages
 import com.shilapi.xcertplay.iap2.message.Iap2WirelessSessionParameters
 import com.shilapi.xcertplay.iap2.trace.Iap2FrameFormatter
 import com.shilapi.xcertplay.iap2.trace.Iap2TraceDirection
+import com.shilapi.xcertplay.iap2.wire.Iap2CsmFramer
+import com.shilapi.xcertplay.iap2.wire.Iap2Frame
 import com.shilapi.xcertplay.media.MediaCodecSupport
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -47,20 +52,21 @@ class Batch1HardeningTest {
     }
 
     @Test
-    fun diagnosticRedactorHidesHyphenatedUdidAndConnectedBtDevices() {
+    fun diagnosticRedactorHidesHyphenatedUdidAndConnectedBtDevicesWithoutOverRedacting() {
         val redactedUdid = DiagnosticRedactor.redact("usb id=00008110-001E2C3A0123401E attached")
         assertNotNull(redactedUdid)
         assertFalse(redactedUdid!!.contains("00008110-001E2C3A0123401E"))
         assertTrue(redactedUdid.contains("[identifier]"))
 
-        val redactedBt = DiagnosticRedactor.redact("bt audio connected=[My iPhone, CarKit]")
+        val redactedBt = DiagnosticRedactor.redact("bt audio connected=[My iPhone, CarKit] state=[READY]")
         assertNotNull(redactedBt)
         assertFalse(redactedBt!!.contains("My iPhone"))
         assertTrue(redactedBt.contains("connected=[redacted]"))
+        assertTrue(redactedBt.contains("state=[READY]"))
     }
 
     @Test
-    fun iap2FrameFormatterRedactsWifiPassphraseAndRawBody() {
+    fun iap2FrameFormatterRedactsWifiPassphraseRawBodyAndMalformedSecretGroup() {
         val secret = "SuperSecret-9988"
         val frame = Iap2WirelessMessages.accessoryWiFiConfiguration(
             ssid = "CarHotspot",
@@ -88,5 +94,56 @@ class Batch1HardeningTest {
         val formattedStart = Iap2FrameFormatter.format(Iap2TraceDirection.TX, "wireless", startFrame)
         assertFalse(formattedStart.contains(secret))
         assertTrue(formattedStart.contains("passphrase: <redacted>"))
+
+        // Malformed nested wireless GROUP (id=0) inside 0x4301 must still redact rather than dump opaque payload.
+        val malformedGroupPayload = byteArrayOf(0x00, 0x7f, 0x00, 0x01) + secret.toByteArray()
+        val malformedFrame = Iap2Frame(
+            0x4301,
+            Iap2CsmFramer.encodeParam(0, malformedGroupPayload),
+        )
+        val formattedMalformed = Iap2FrameFormatter.format(Iap2TraceDirection.TX, "wireless", malformedFrame)
+        assertFalse(formattedMalformed.contains(secret))
+        assertTrue(formattedMalformed.contains("<redacted>"))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun bplistCodecRejectsNonIntegerExtendedCountMarker() {
+        // Minimal bplist00 with 1 object at offset 8: byte array (0x4f) followed by non-integer marker 0x20.
+        val out = ByteArrayOutputStream()
+        out.write("bplist00".toByteArray(Charsets.US_ASCII))
+        out.write(byteArrayOf(0x4f, 0x20, 0x00, 0x01)) // offset 8..11
+        val offsetTableOffset = out.size().toLong()
+        out.write(8) // 1-byte offset to object 0
+        val trailer = ByteBuffer.allocate(32)
+        trailer.position(6)
+        trailer.put(1) // offsetIntSize
+        trailer.put(1) // objectRefSize
+        trailer.putLong(1) // numObjects
+        trailer.putLong(0) // topObject
+        trailer.putLong(offsetTableOffset)
+        out.write(trailer.array())
+        BplistCodec.decode(out.toByteArray())
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun bplistCodecRejectsExcessiveNestingDepth() {
+        var nested: Any = "leaf"
+        repeat(40) { nested = listOf(nested) }
+        val encoded = BplistCodec.encode(nested)
+        BplistCodec.decode(encoded)
+    }
+
+    @Test
+    fun pairVerifyKeepsSharedSecretNullBeforeM4Verification() {
+        val identity = AirPlayIdentity.generate()
+        val verifier = PairVerify(identity, PairingStore())
+        val clientEphemeral = AirPlayCrypto.x25519Generate().publicKey
+        val m1 = ByteArray(4 + 32 + 32)
+        m1[0] = 1
+        clientEphemeral.copyInto(m1, 4)
+        val m2 = verifier.handle(m1)
+        assertTrue(m2.isNotEmpty())
+        assertFalse(verifier.isVerified)
+        assertNull(verifier.shared)
     }
 }

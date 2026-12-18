@@ -1,6 +1,6 @@
 # Building DiPlay
 
-Requirements: JDK 25, Android SDK 37.1, NDK 27.0.12077973 for the shared native module, and the included Gradle wrapper.
+Requirements: JDK 25, Android SDK 37.2, NDK 27.0.12077973 for the shared native module, and the included Gradle wrapper.
 
 ## Source and CI builds
 

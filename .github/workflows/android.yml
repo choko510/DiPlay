@@ -226,15 +226,15 @@ jobs:
       - uses: android-actions/setup-android@v3
         if: needs.changes.outputs.full_host == 'true'
         with:
-          packages: platform-tools platforms;android-37.0 platforms;android-37.1 build-tools;36.0.0 ndk;27.0.12077973
+          packages: platform-tools platforms;android-37.0 platforms;android-37.2 build-tools;36.0.0 ndk;27.0.12077973
       - uses: android-actions/setup-android@v3
         if: needs.changes.outputs.quick == 'true' && needs.changes.outputs.full_host != 'true' && needs.changes.outputs.android_mk != 'true'
         with:
-          packages: platforms;android-37.0 platforms;android-37.1 build-tools;36.0.0
+          packages: platforms;android-37.0 platforms;android-37.2 build-tools;36.0.0
       - uses: android-actions/setup-android@v3
         if: needs.changes.outputs.android_mk == 'true' && needs.changes.outputs.full_host != 'true'
         with:
-          packages: platforms;android-37.0 platforms;android-37.1 build-tools;36.0.0 ndk;27.0.12077973
+          packages: platforms;android-37.0 platforms;android-37.2 build-tools;36.0.0 ndk;27.0.12077973
       - uses: gradle/actions/setup-gradle@v4
         if: needs.changes.outputs.full_host == 'true' || needs.changes.outputs.quick == 'true'
         with:
@@ -350,7 +350,7 @@ jobs:
           java-version: '25'
       - uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools platforms;android-37.0 platforms;android-37.1 build-tools;36.0.0 ndk;27.0.12077973 system-images;android-35;google_apis;x86_64
+          packages: platform-tools platforms;android-37.0 platforms;android-37.2 build-tools;36.0.0 ndk;27.0.12077973 system-images;android-35;google_apis;x86_64
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}

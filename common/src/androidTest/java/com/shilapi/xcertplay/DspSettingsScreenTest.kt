@@ -377,7 +377,8 @@ class DspSettingsScreenTest {
                     )
                 }
             }
-            tabs.forEach { tab -> assertEquals(20, visits[tab]) }
+            val expectedVisits = (0 until 100).groupingBy { tabs[(it + 1) % tabs.size] }.eachCount()
+            tabs.forEach { tab -> assertEquals(expectedVisits[tab], visits[tab]) }
             assertEquals(macroBassImpact, studioSession.preview.macros.bassImpact)
             assertTrue(studioSession.isDirty)
             composeRule.onNodeWithText("Unsaved DSP Studio draft").assertExists()

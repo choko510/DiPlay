@@ -32,7 +32,9 @@ internal class YoutubeBrowserController(
     private val onFirstVisiblePaint: () -> Unit,
     private val onVisiblePaintTimeout: () -> Unit,
 ) {
-    val view = GeckoView(context)
+    val view = GeckoView(context).apply {
+        setAutofillEnabled(false)
+    }
 
     private var runtime: org.mozilla.geckoview.GeckoRuntime? = null
     private var primarySession: GeckoSession? = null
@@ -219,10 +221,7 @@ internal class YoutubeBrowserController(
     }
 
     private fun createSessionSettings(deviceProfile: YoutubeDeviceProfile): GeckoSessionSettings =
-        GeckoSessionSettings.Builder()
-            .contextId(deviceProfile.youtubeContextId)
-            .suspendMediaWhenInactive(true)
-            .build()
+        YoutubeGeckoConfig.buildSessionSettings(deviceProfile.youtubeContextId)
 
     private fun configureDelegates(geckoSession: GeckoSession) {
         geckoSession.setContentDelegate(object : GeckoSession.ContentDelegate {

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.res.Configuration
 import android.util.Log
 import org.mozilla.geckoview.GeckoRuntime
-import org.mozilla.geckoview.GeckoRuntimeSettings
 
 internal object YoutubeGeckoRuntimeProvider {
     @Volatile
@@ -14,11 +13,12 @@ internal object YoutubeGeckoRuntimeProvider {
         SplitPerformanceTracer.configure(context)
         return runtime ?: synchronized(this) {
             runtime ?: SplitPerformanceTracer.section("diplay.gecko.runtime_create") {
-                GeckoRuntime.create(
-                    context.applicationContext,
-                    GeckoRuntimeSettings.Builder().debugLogging(false).build(),
-                ).also {
-                    runtime = it
+                val appContext = context.applicationContext
+                val configFile = YoutubeGeckoConfig.writeConfigFile(appContext)
+                val settings = YoutubeGeckoConfig.buildRuntimeSettings(configFile?.absolutePath)
+                GeckoRuntime.create(appContext, settings).also { created ->
+                    runtime = created
+                    installYoutubeLiteExtension(created)
                     SplitPerformanceTracer.increment(SplitPerformanceCounter.GECKO_RUNTIME_CREATIONS)
                     Log.i(TAG, "Gecko runtime initialized")
                 }
@@ -54,6 +54,24 @@ internal object YoutubeGeckoRuntimeProvider {
             Log.w(TAG, "Gecko orientation update failed")
         } catch (_: LinkageError) {
             Log.w(TAG, "Gecko orientation update failed")
+        }
+    }
+
+    private fun installYoutubeLiteExtension(geckoRuntime: GeckoRuntime) {
+        try {
+            geckoRuntime.webExtensionController
+                .ensureBuiltIn(
+                    YoutubeGeckoConfig.YOUTUBE_LITE_EXTENSION_URI,
+                    YoutubeGeckoConfig.YOUTUBE_LITE_EXTENSION_ID,
+                )
+                .accept(null) { error ->
+                    val name = error?.javaClass?.simpleName ?: "unknown"
+                    Log.w(TAG, "YouTube lite extension setup failed error=$name")
+                }
+        } catch (_: RuntimeException) {
+            Log.w(TAG, "YouTube lite extension setup failed")
+        } catch (_: LinkageError) {
+            Log.w(TAG, "YouTube lite extension setup failed")
         }
     }
 

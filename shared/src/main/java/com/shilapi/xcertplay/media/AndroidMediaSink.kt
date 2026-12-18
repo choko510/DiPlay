@@ -862,6 +862,8 @@ private class VideoDecoder(
 
     private fun run() {
         try {
+            // Prioritize CarPlay video decoding over competing browser content threads during split view.
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
             val memoryMetricsEnabled = Log.isLoggable("DiPlay-VideoStats", Log.DEBUG)
             stats.startRuntimeTracking(
                 threadCpuTimeNs = Debug.threadCpuTimeNanos(),

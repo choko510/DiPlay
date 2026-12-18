@@ -1,0 +1,25 @@
+/* Disable YouTube ambient mode canvas/blur rendering to save GPU fill-rate in split mode. */
+#cinematics,
+.cinematics-container,
+.ytp-ambient-canvas,
+.ytp-ambient-mode-canvas,
+ytm-cinematic-container-renderer,
+#cinematic-container {
+  display: none !important;
+  visibility: hidden !important;
+}
+
+/* Avoid expensive backdrop-filter blur passes on Android WebRender. */
+*,
+*::before,
+*::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Suppress inline feed preview overlays that compete with CarPlay for MediaCodec decoders. */
+ytm-video-preview,
+#video-preview,
+ytm-inline-player-overlay-renderer {
+  display: none !important;
+}

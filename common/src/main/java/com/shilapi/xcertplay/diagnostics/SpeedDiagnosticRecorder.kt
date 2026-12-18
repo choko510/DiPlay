@@ -193,8 +193,26 @@ internal class SpeedDiagnosticRecorder(
 
     private fun Boolean?.json(): String = this?.toString() ?: "null"
 
-    private fun jsonString(value: String): String = "\"" +
-        value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+    private fun jsonString(value: String): String = buildString(value.length + 2) {
+        append('"')
+        for (ch in value) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> if (ch.code < 0x20) {
+                    append(String.format(Locale.US, "\\u%04x", ch.code))
+                } else {
+                    append(ch)
+                }
+            }
+        }
+        append('"')
+    }
 
     private fun Double?.csv(): String = this?.let { String.format(Locale.US, "%.4f", it) } ?: ""
 

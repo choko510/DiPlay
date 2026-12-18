@@ -55,6 +55,7 @@ internal class DspSpeedCompensationRuntime(
         initialSettings = store.load(),
         onStateChanged = ::onConfigurationChanged,
     )
+    private val stateLock = Any()
     private val handler = Handler(Looper.getMainLooper())
     private val hostCount = AtomicInteger(0)
     private val running = AtomicBoolean(false)
@@ -67,51 +68,57 @@ internal class DspSpeedCompensationRuntime(
     private var dspShutdownFade = false
     private val ticker = object : Runnable {
         override fun run() {
-            forwardSourceStatus()
-            controller.tick(nowNanos())
-            if (keepRunning()) {
-                updateSourceSubscription()
-                handler.postDelayed(this, TICK_INTERVAL_MS)
-                return
+            synchronized(stateLock) {
+                forwardSourceStatusLocked()
+                controller.tick(nowNanos())
+                if (keepRunningLocked()) {
+                    updateSourceSubscriptionLocked()
+                    handler.postDelayed(this, TICK_INTERVAL_MS)
+                    return
+                }
+                running.set(false)
+                stopSourceLocked()
+                if (controller.isStarted()) controller.stop()
             }
-            running.set(false)
-            stopSource()
-            if (controller.isStarted()) controller.stop()
         }
     }
 
     val preferences: DspSpeedCompensationStore get() = store
 
-    fun settings(): SpeedCompensationSettings = controller.currentSettings()
-
-    fun status(): DspSpeedCompensationStatus = DspSpeedCompensationStatus(
-        state = controller.state(),
-        sourceStatus = source.status(),
-        dspEnabled = dspEnabledProvider(),
-        locationPermissionGranted = hasLocationPermission(),
-        running = running.get(),
-    )
-
-    fun attachHost() {
-        hostCount.incrementAndGet()
-        controller.setSuspended(dspShutdownFade)
-        refresh()
+    fun settings(): SpeedCompensationSettings = synchronized(stateLock) {
+        controller.currentSettings()
     }
 
-    fun detachHost() {
+    fun status(): DspSpeedCompensationStatus = synchronized(stateLock) {
+        DspSpeedCompensationStatus(
+            state = controller.state(),
+            sourceStatus = source.status(),
+            dspEnabled = dspEnabledProvider(),
+            locationPermissionGranted = hasLocationPermission(),
+            running = running.get(),
+        )
+    }
+
+    fun attachHost() = synchronized(stateLock) {
+        hostCount.incrementAndGet()
+        controller.setSuspended(dspShutdownFade)
+        refreshLocked()
+    }
+
+    fun detachHost() = synchronized(stateLock) {
         val remaining = hostCount.updateAndGet { current -> if (current > 0) current - 1 else 0 }
         if (remaining == 0) {
             controller.setSuspended(true)
             // The manual test speed is a settings-screen diagnostic; it must never outlive the
             // screen that enabled it.
             controller.setTestSpeed(null)
-            stopSource()
+            stopSourceLocked()
         }
-        refresh()
+        refreshLocked()
     }
 
-    fun onDspEnabledChanged() {
-        refresh()
+    fun onDspEnabledChanged() = synchronized(stateLock) {
+        refreshLocked()
     }
 
     /**
@@ -119,52 +126,62 @@ internal class DspSpeedCompensationRuntime(
      * alive until this returns zero; otherwise the user hears the compensated level jump to the
      * raw PCM level in one block.
      */
-    fun beginDspShutdownFade(): Boolean {
+    fun beginDspShutdownFade(): Boolean = synchronized(stateLock) {
         if (controller.state().attenuationDb <= DSP_SHUTDOWN_FADE_EPSILON_DB) return false
         dspShutdownFade = true
         controller.setSuspended(true)
-        refresh()
-        return true
+        refreshLocked()
+        true
     }
 
-    fun dspShutdownAttenuationDb(): Double = controller.state().attenuationDb
+    fun dspShutdownAttenuationDb(): Double = synchronized(stateLock) {
+        controller.state().attenuationDb
+    }
 
     fun endDspShutdownFade() {
-        if (!dspShutdownFade) return
-        dspShutdownFade = false
-        controller.setSuspended(hostCount.get() == 0)
-        refresh()
+        synchronized(stateLock) {
+            if (!dspShutdownFade) return
+            dspShutdownFade = false
+            controller.setSuspended(hostCount.get() == 0)
+            refreshLocked()
+        }
     }
 
-    fun updateSettings(settings: SpeedCompensationSettings) {
+    fun updateSettings(settings: SpeedCompensationSettings) = synchronized(stateLock) {
         store.save(settings)
-        previewSettings(settings)
+        controller.updateSettings(settings)
+        refreshLocked()
     }
 
     /** Applies settings to the live controller without touching the persisted preferences. */
-    fun previewSettings(settings: SpeedCompensationSettings) {
+    fun previewSettings(settings: SpeedCompensationSettings) = synchronized(stateLock) {
         controller.updateSettings(settings)
-        refresh()
+        refreshLocked()
     }
 
-    fun resetSettings() {
+    fun resetSettings() = synchronized(stateLock) {
         store.reset()
-        updateSettings(SpeedCompensationSettings())
+        val defaults = SpeedCompensationSettings()
+        store.save(defaults)
+        controller.updateSettings(defaults)
+        refreshLocked()
     }
 
-    fun setTestSpeed(speedKmh: Double?) {
+    fun setTestSpeed(speedKmh: Double?) = synchronized(stateLock) {
         controller.setTestSpeed(speedKmh)
-        refresh()
+        refreshLocked()
     }
 
-    fun testSpeed(): Double? = controller.testSpeed()
+    fun testSpeed(): Double? = synchronized(stateLock) {
+        controller.testSpeed()
+    }
 
     fun hasLocationPermission(): Boolean =
         applicationContext.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
 
     /** Call after a runtime permission dialog so the source can retry immediately. */
-    fun onLocationPermissionResult() {
+    fun onLocationPermissionResult() = synchronized(stateLock) {
         if (!hasLocationPermission()) {
             permissionBlocked = true
             controller.onGpsStatus(
@@ -174,36 +191,36 @@ internal class DspSpeedCompensationRuntime(
         // Re-subscribe from a clean source instead of reusing a listener that may have been
         // removed by the system when the permission changed.
         nextSourceAttemptNanos = 0L
-        stopSource()
-        refresh()
+        stopSourceLocked()
+        refreshLocked()
     }
 
-    private fun refresh() {
-        if (keepRunning()) {
+    private fun refreshLocked() {
+        if (keepRunningLocked()) {
             if (!controller.isStarted()) controller.start()
-            updateSourceSubscription()
+            updateSourceSubscriptionLocked()
             if (running.compareAndSet(false, true)) {
                 handler.removeCallbacks(ticker)
                 handler.post(ticker)
             }
-            forwardSourceStatus()
+            forwardSourceStatusLocked()
             controller.tick(nowNanos())
-            onConfigurationChanged(controller.state())
-            syncForegroundLocation(controller.state())
+            onConfigurationChangedLocked(controller.state())
+            syncForegroundLocationLocked(controller.state())
             return
         }
         if (running.compareAndSet(true, false)) {
             handler.removeCallbacks(ticker)
         }
-        stopSource()
-        forwardSourceStatus()
+        stopSourceLocked()
+        forwardSourceStatusLocked()
         if (controller.isStarted() && controller.state().attenuationDb <= ATTENUATION_EPSILON_DB) {
             controller.stop()
         }
-        syncForegroundLocation(controller.state())
+        syncForegroundLocationLocked(controller.state())
     }
 
-    private fun syncForegroundLocation(state: SpeedCompensationState) {
+    private fun syncForegroundLocationLocked(state: SpeedCompensationState) {
         val active = dspEnabledProvider() && hostCount.get() > 0 && state.settings.active &&
             !state.testMode && hasLocationPermission()
         if (active == lastLocationActive) return
@@ -212,7 +229,7 @@ internal class DspSpeedCompensationRuntime(
     }
 
     /** GPS is only subscribed while real speed can actually drive the layer. */
-    private fun updateSourceSubscription() {
+    private fun updateSourceSubscriptionLocked() {
         val state = controller.state()
         val wantsGps = state.settings.active && !state.testMode &&
             hostCount.get() > 0
@@ -231,18 +248,18 @@ internal class DspSpeedCompensationRuntime(
             }
             return
         }
-        stopSource()
+        stopSourceLocked()
     }
 
-    private fun stopSource() {
+    private fun stopSourceLocked() {
         nextSourceAttemptNanos = 0L
         if (!sourceSubscribed) return
         sourceSubscribed = false
         source.stop()
     }
 
-    private fun keepRunning(): Boolean {
-        return isLive(controller.state())
+    private fun keepRunningLocked(): Boolean {
+        return isLiveLocked(controller.state())
     }
 
     /**
@@ -251,7 +268,7 @@ internal class DspSpeedCompensationRuntime(
      * state, not from a non-neutral gain; otherwise the GPS subscription would stop and never
      * see departure.
      */
-    private fun isLive(state: SpeedCompensationState): Boolean {
+    private fun isLiveLocked(state: SpeedCompensationState): Boolean {
         if (!dspEnabledProvider()) return false
         if (hostCount.get() > 0 || state.testMode) {
             return state.settings.active || state.attenuationDb > ATTENUATION_EPSILON_DB
@@ -261,8 +278,8 @@ internal class DspSpeedCompensationRuntime(
         return state.attenuationDb > ATTENUATION_EPSILON_DB
     }
 
-    private fun onFix(fix: SpeedFix) {
-        forwardSourceStatus()
+    private fun onFix(fix: SpeedFix) = synchronized(stateLock) {
+        forwardSourceStatusLocked()
         controller.onFix(fix)
     }
 
@@ -270,14 +287,14 @@ internal class DspSpeedCompensationRuntime(
      * The manual test simulation has no platform source, so its (stopped) status must not gate the
      * boost; only a real GPS failure should.
      */
-    private fun forwardSourceStatus() {
+    private fun forwardSourceStatusLocked() {
         if (controller.state().testMode) return
         if (!hasLocationPermission()) {
             // A revocation can arrive without a provider callback. Stop and report it here so the
             // controller holds, then returns to the stopped baseline, and a later grant needs a
             // fresh fix instead of reusing the speed from before the revocation.
             permissionBlocked = true
-            stopSource()
+            stopSourceLocked()
             controller.onGpsStatus(
                 SpeedSourceStatus(SpeedGpsState.PERMISSION_DENIED, rejectReason = "permission_denied"),
             )
@@ -287,15 +304,19 @@ internal class DspSpeedCompensationRuntime(
         if (status.state == SpeedGpsState.PERMISSION_DENIED) {
             // The OS may keep delivering callbacks until the listener is removed.
             permissionBlocked = true
-            stopSource()
+            stopSourceLocked()
         } else {
             permissionBlocked = false
         }
         controller.onGpsStatus(status)
     }
 
-    private fun onConfigurationChanged(state: SpeedCompensationState) {
-        syncForegroundLocation(state)
+    private fun onConfigurationChanged(state: SpeedCompensationState) = synchronized(stateLock) {
+        onConfigurationChangedLocked(state)
+    }
+
+    private fun onConfigurationChangedLocked(state: SpeedCompensationState) {
+        syncForegroundLocationLocked(state)
         // Manual volume is the ceiling. The controller owns the smoothed attenuation so a preset
         // or maximum-width change cannot produce an immediate jump at the native stage.
         val attenuation = if (controller.isStarted() && dspEnabledProvider()) {

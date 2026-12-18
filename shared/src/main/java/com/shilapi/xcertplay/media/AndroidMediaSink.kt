@@ -1612,6 +1612,7 @@ internal class AudioRenderer(
     @Volatile private var livePreparationPending = false
     @Volatile private var latestSpeedCompensation = dspConfigProvider.speedCompensation()
     private var speedCompensationSubscription: Closeable? = null
+    private var audioPathDiagnosticsRegistration: Closeable? = null
     private var lastSpeedReportNanos = 0L
     private val fallbackRamp = PcmFallbackRamp(format.channels)
     @Volatile private var audioTrackRebuilds = 0L
@@ -1628,7 +1629,7 @@ internal class AudioRenderer(
             speedCompensationSubscription = dspConfigProvider.addSpeedCompensationListener { config ->
                 latestSpeedCompensation = config
             }
-            dspConfigProvider.registerAudioPathDiagnostics { audioPathDiagnostics() }
+            audioPathDiagnosticsRegistration = dspConfigProvider.registerAudioPathDiagnostics { audioPathDiagnostics() }
         }
     }
 
@@ -1849,6 +1850,8 @@ internal class AudioRenderer(
             dspPipeline
         }
         activePipeline?.invalidateHotUpdateContext()
+        audioPathDiagnosticsRegistration?.close()
+        audioPathDiagnosticsRegistration = null
         speedCompensationSubscription?.close()
         speedCompensationSubscription = null
         if (reportsDspApplyStatus) dspConfigProvider.clearSpeedCompensationApplied(rendererOwnerToken)
@@ -2763,6 +2766,7 @@ internal class AudioRenderer(
 
     private fun detachAndRetireCurrentDspPipeline(): Long {
         val pipeline = dspPipeline ?: return 0L
+        startFallbackRamp(pipeline.speedVolumeCurrentGain())
         dspPipeline = null
         clearSpeedVolumeAppliedTelemetry()
         val startNs = System.nanoTime()
@@ -3784,6 +3788,7 @@ internal class AudioRenderer(
                 pipeline.process(source, offset, length, encoding, encodeOutput = false)
             }.getOrDefault(-1)
             if (outputLength < 0) {
+                startFallbackRamp(pipeline.speedVolumeCurrentGain())
                 if (dspPipeline === pipeline) {
                     latencyFallback?.activateSeatControlsForCurrentOutput()
                     dspPipeline = null

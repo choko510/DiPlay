@@ -5188,6 +5188,40 @@ static void test_speed_output_release_is_monotonic_and_bit_exact(void) {
     }
 }
 
+static void test_speed_volume_atomic_command_ordering(void) {
+    dsp_engine *engine = create_speed_comp_test_engine(48000, 2, 512);
+    assert_true(engine != NULL, "atomic speed ordering engine creates");
+
+    /* A newer immediate command supersedes an older queued ramp target before process(). */
+    assert_true(dsp_engine_set_speed_volume(engine, 0.85, 0), "queued ramp target accepted");
+    assert_true(dsp_engine_set_speed_volume(engine, 0.6, 1), "newer immediate gain accepted");
+
+    float input[1024];
+    float output[1024];
+    for (size_t i = 0; i < 1024; i++) input[i] = 0.5f;
+    assert_true(dsp_engine_process(engine, input, 1024, output, 1024, 512, 2) == DSP_STATUS_OK,
+        "process applies atomic speed command");
+
+    double current = 0.0;
+    double target = 0.0;
+    assert_true(dsp_engine_get_speed_volume_state(engine, &current, &target),
+        "atomic speed state readable after process");
+    assert_near(current, 0.6, 1e-6, "newer immediate gain wins over older ramp target");
+    assert_near(target, 0.6, 1e-6, "target matches newer immediate gain");
+    assert_near(output[0], 0.5 * 0.6, 1e-5, "output reflects immediate gain");
+
+    /* After audio is active, an immediate update takes effect on the next audio block. */
+    assert_true(dsp_engine_set_speed_volume(engine, 0.75, 1), "runtime immediate gain accepted");
+    assert_true(dsp_engine_process(engine, input, 1024, output, 1024, 512, 2) == DSP_STATUS_OK,
+        "process applies runtime immediate speed gain");
+    assert_true(dsp_engine_get_speed_volume_state(engine, &current, &target),
+        "runtime atomic speed state readable");
+    assert_near(current, 0.75, 1e-6, "runtime immediate gain published atomically");
+    assert_near(target, 0.75, 1e-6, "runtime immediate target published atomically");
+
+    dsp_engine_destroy(engine);
+}
+
 int main(void) {
     test_gain_and_meter();
     test_bad_handles_arguments_and_capacities();
@@ -5257,6 +5291,7 @@ int main(void) {
     test_speed_volume_ramps_and_keeps_levels_finite();
     test_speed_volume_is_frequency_independent();
     test_speed_volume_preserves_user_macro_tone();
+    test_speed_volume_atomic_command_ordering();
     test_local_peq_warm_preserves_downstream_state_and_latency();
     test_local_peq_candidate_catches_up_or_rejects_stale_history();
     test_rejected_local_peq_generation_retries_with_fresh_history();

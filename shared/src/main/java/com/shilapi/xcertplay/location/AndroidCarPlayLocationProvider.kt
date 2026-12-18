@@ -24,17 +24,20 @@ class AndroidCarPlayLocationProvider(
     private val onLocationTrackingChanged: (Boolean) -> Unit = {},
 ) : Iap2LocationProvider {
     private val applicationContext = context.applicationContext
-    private val locationManager =
+    private val locationManager: LocationManager? =
         applicationContext.getSystemService(LocationManager::class.java)
     private val hub = AndroidLocationHub.get(applicationContext)
     private val stateLock = Any()
-    private val preferredProviders = buildList {
-        add(LocationManager.GPS_PROVIDER)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            add(LocationManager.FUSED_PROVIDER)
-        }
-        add(LocationManager.NETWORK_PROVIDER)
-    }.filter { it in locationManager.allProviders }
+    private val preferredProviders = run {
+        val available = runCatching { locationManager?.allProviders.orEmpty() }.getOrDefault(emptyList())
+        buildList {
+            add(LocationManager.GPS_PROVIDER)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(LocationManager.FUSED_PROVIDER)
+            }
+            add(LocationManager.NETWORK_PROVIDER)
+        }.filter { it in available }
+    }
     private val latestFixes = ConcurrentHashMap<String, Location>()
     private val consumer = object : AndroidLocationConsumer {
         override fun onLocation(provider: String, location: Location) {
@@ -123,9 +126,10 @@ class AndroidCarPlayLocationProvider(
 
     @SuppressLint("MissingPermission")
     private fun seedLastKnownLocations() {
+        val manager = locationManager ?: return
         for (provider in preferredProviders) {
             val location = try {
-                locationManager.getLastKnownLocation(provider)
+                manager.getLastKnownLocation(provider)
             } catch (error: Exception) {
                 Log.w(
                     TAG,

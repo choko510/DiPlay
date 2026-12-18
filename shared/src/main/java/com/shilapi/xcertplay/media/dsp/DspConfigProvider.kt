@@ -55,7 +55,7 @@ fun interface DspConfigProvider {
 
     fun activePlaybackSampleRateHz(): Int? = null
 
-    fun registerAudioPathDiagnostics(source: () -> DspDiagnosticsSnapshot?) = Unit
+    fun registerAudioPathDiagnostics(source: () -> DspDiagnosticsSnapshot?): Closeable = Closeable { }
 
     fun audioPathDiagnostics(): DspDiagnosticsSnapshot? = null
 

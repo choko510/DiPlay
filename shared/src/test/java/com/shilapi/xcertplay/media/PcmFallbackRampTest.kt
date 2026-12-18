@@ -35,6 +35,26 @@ class PcmFallbackRampTest {
         assertEquals(1234, pcm16At(untouched, 0))
     }
 
+    @Test
+    fun zeroNegativeAndNonFiniteGainsClampSafelyWithoutSilenceLockOrNaN() {
+        for (invalidGain in listOf(0.0, -0.25, 0.1)) {
+            val ramp = PcmFallbackRamp(channels = 1)
+            ramp.start(currentLinearGain = invalidGain, sampleRateHz = 1_000)
+            assertTrue("clamped attenuation must be finite", ramp.currentAttenuationDb().isFinite())
+            assertEquals("gain below MIN_LINEAR_GAIN clamps to 0.5 (~6.02 dB)", 6.02, ramp.currentAttenuationDb(), 0.05)
+
+            val pcm = pcm16Constant(10_000, frames = 12_000)
+            ramp.apply(pcm, 0, pcm.size)
+            assertTrue("first frame must not be silence-locked", pcm16At(pcm, 0) >= 4_900)
+            assertEquals("ramp must release to unity", 0.0, ramp.currentAttenuationDb(), 0.0)
+            assertEquals("settled frame reaches unity", 10_000, pcm16At(pcm, 11_999))
+        }
+
+        val nanRamp = PcmFallbackRamp(channels = 1)
+        nanRamp.start(currentLinearGain = Double.NaN, sampleRateHz = 48_000)
+        assertEquals(0.0, nanRamp.currentAttenuationDb(), 0.0)
+    }
+
     private fun pcm16Constant(value: Int, frames: Int): ByteArray {
         val bytes = ByteArray(frames * Short.SIZE_BYTES)
         var index = 0

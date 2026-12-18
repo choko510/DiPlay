@@ -37,8 +37,9 @@ internal class DspRuntimeConfigStore(initialConfig: DspRuntimeConfig = DspRuntim
 
     override fun snapshot(): DspRuntimeConfig = current.get().config
 
-    override fun registerAudioPathDiagnostics(source: () -> DspDiagnosticsSnapshot?) {
+    override fun registerAudioPathDiagnostics(source: () -> DspDiagnosticsSnapshot?): Closeable {
         audioPathDiagnosticsSource.set(source)
+        return Closeable { audioPathDiagnosticsSource.compareAndSet(source, null) }
     }
 
     override fun audioPathDiagnostics(): DspDiagnosticsSnapshot? =
@@ -205,13 +206,20 @@ internal class DspRuntimeConfigStore(initialConfig: DspRuntimeConfig = DspRuntim
     }
 
     override fun clearSpeedCompensationApplied(ownerToken: Long) {
-        val stamp = speedTelemetryStamp.get()
-        if (stamp and 1L != 0L || !speedTelemetryStamp.compareAndSet(stamp, stamp + 1L)) return
-        try {
-            if (speedTelemetryOwner != ownerToken) return
-            hasAppliedSpeed = false
-        } finally {
-            speedTelemetryStamp.set(stamp + 2L)
+        while (true) {
+            val stamp = speedTelemetryStamp.get()
+            if (stamp and 1L != 0L) {
+                Thread.yield()
+                continue
+            }
+            if (!speedTelemetryStamp.compareAndSet(stamp, stamp + 1L)) continue
+            try {
+                if (speedTelemetryOwner != ownerToken) return
+                hasAppliedSpeed = false
+            } finally {
+                speedTelemetryStamp.set(stamp + 2L)
+            }
+            return
         }
     }
 

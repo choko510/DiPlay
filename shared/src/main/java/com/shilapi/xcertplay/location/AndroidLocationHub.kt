@@ -27,7 +27,7 @@ internal interface AndroidLocationConsumer {
  * for the union of their providers and removed with the last consumer.
  */
 internal class AndroidLocationHub private constructor(
-    private val locationManager: LocationManager,
+    private val locationManager: LocationManager?,
 ) {
     private val lock = Any()
     private val subscriptions = LinkedHashMap<Long, Subscription>()
@@ -62,7 +62,8 @@ internal class AndroidLocationHub private constructor(
 
     @SuppressLint("MissingPermission")
     fun subscribe(request: AndroidLocationRequest, consumer: AndroidLocationConsumer): Subscription? {
-        val available = runCatching { locationManager.allProviders }.getOrDefault(emptySet())
+        val manager = locationManager ?: return null
+        val available = runCatching { manager.allProviders }.getOrDefault(emptySet())
         val providers = request.providers.filter { it in available }.toSet()
         if (providers.isEmpty()) return null
         val effective = request.copy(providers = providers)
@@ -115,6 +116,10 @@ internal class AndroidLocationHub private constructor(
 
     @SuppressLint("MissingPermission")
     private fun reconcileLocked(force: Boolean = false): Boolean {
+        val manager = locationManager ?: run {
+            registeredProviders = emptySet()
+            return false
+        }
         val desiredProviders = subscriptions.values
             .flatMap { it.request.providers }
             .toSet()
@@ -127,7 +132,7 @@ internal class AndroidLocationHub private constructor(
             return registeredProviders.isNotEmpty()
         }
         if (registeredProviders.isNotEmpty()) {
-            runCatching { locationManager.removeUpdates(listener) }
+            runCatching { manager.removeUpdates(listener) }
         }
         registeredProviders = emptySet()
         registeredIntervalMillis = desiredInterval
@@ -136,7 +141,7 @@ internal class AndroidLocationHub private constructor(
         val active = LinkedHashSet<String>()
         for (provider in desiredProviders) {
             try {
-                locationManager.requestLocationUpdates(
+                manager.requestLocationUpdates(
                     provider,
                     desiredInterval,
                     desiredMinDistance,
@@ -194,7 +199,7 @@ internal class AndroidLocationHub private constructor(
                     synchronized(hub.lock) {
                         hub.subscriptions.values.toList().forEach { it.close() }
                         hub.subscriptions.clear()
-                        runCatching { hub.locationManager.removeUpdates(hub.listener) }
+                        runCatching { hub.locationManager?.removeUpdates(hub.listener) }
                         hub.registeredProviders = emptySet()
                     }
                 }

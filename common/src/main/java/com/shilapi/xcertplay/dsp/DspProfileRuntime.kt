@@ -64,7 +64,7 @@ internal class DspProfileRuntime private constructor(
     private val studioApplyLock = Any()
     private val studioApplyGeneration = AtomicLong()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var masterShutdownToken = 0L
+    private val masterShutdownToken = AtomicLong()
     private val pendingStudioExitOperations = AtomicLong()
     internal var afterStudioFeatureFlagRuntimeApplyForTest: (() -> Unit)? = null
     internal var afterStudioWorkspaceApplyForTest: (() -> Unit)? = null
@@ -486,9 +486,9 @@ internal class DspProfileRuntime private constructor(
 
     fun setMasterEnabledAsync(enabled: Boolean, onComplete: () -> Unit) {
         val generation = nextStudioApplyGeneration()
-        masterShutdownToken++
+        val shutdownToken = masterShutdownToken.incrementAndGet()
         if (!enabled && dspEnabled.get() && speedCompensation.beginDspShutdownFade()) {
-            awaitSpeedFadeThenDisable(generation, onComplete)
+            awaitSpeedFadeThenDisable(generation, shutdownToken, onComplete)
             return
         }
         speedCompensation.endDspShutdownFade()
@@ -504,13 +504,13 @@ internal class DspProfileRuntime private constructor(
 
     private fun awaitSpeedFadeThenDisable(
         generation: Long,
+        expectedToken: Long,
         onComplete: () -> Unit,
     ) {
-        val expectedToken = masterShutdownToken
         val deadline = SystemClock.uptimeMillis() + DSP_SHUTDOWN_FADE_TIMEOUT_MILLIS
         lateinit var poll: Runnable
         poll = Runnable {
-            if (expectedToken != masterShutdownToken) {
+            if (expectedToken != masterShutdownToken.get()) {
                 onComplete()
                 return@Runnable
             }
@@ -520,20 +520,17 @@ internal class DspProfileRuntime private constructor(
                 return@Runnable
             }
             val remaining = speedCompensation.dspShutdownAttenuationDb()
-            if (remaining > DSP_SHUTDOWN_FADE_EPSILON_DB) {
-                if (SystemClock.uptimeMillis() < deadline) {
-                    mainHandler.postDelayed(poll, DSP_SHUTDOWN_FADE_POLL_MILLIS)
-                } else {
-                    // Keep the graph rather than exposing an upward jump from the compensated
-                    // level to raw PCM.
-                    Log.w(TAG, "DSP disable deferred: speed fade did not converge")
-                    speedCompensation.endDspShutdownFade()
-                    onComplete()
-                }
+            if (remaining > DSP_SHUTDOWN_FADE_EPSILON_DB && SystemClock.uptimeMillis() < deadline) {
+                mainHandler.postDelayed(poll, DSP_SHUTDOWN_FADE_POLL_MILLIS)
                 return@Runnable
             }
+            if (remaining > DSP_SHUTDOWN_FADE_EPSILON_DB) {
+                // Never silently cancel an explicit DSP OFF request; PcmFallbackRamp smoothly
+                // releases any residual attenuation once the DSP pipeline is detached.
+                Log.w(TAG, "DSP shutdown fade timed out remainingDb=$remaining; completing disable")
+            }
             ioExecutor.execute {
-                if (expectedToken == masterShutdownToken &&
+                if (expectedToken == masterShutdownToken.get() &&
                     generation == studioApplyGeneration.get() && dspEnabled.get()
                 ) {
                     val profile = activeProfile.get()
@@ -612,19 +609,20 @@ internal class DspProfileRuntime private constructor(
             baseProfileSnapshot = profile,
         ))
         val resolved = runCatching { resolveStudioWorkspace(workspace, enabled, impulse) }.getOrNull() ?: return false
-        synchronized(studioApplyLock) {
+        val enabledChanged = synchronized(studioApplyLock) {
             if (generation != null && generation != studioApplyGeneration.get()) return false
             activeStudioWorkspace.set(workspace)
             activeProfile.set(profile)
             val wasEnabled = dspEnabled.getAndSet(enabled)
             runtimeConfig.update(resolved)
-            if (wasEnabled != enabled) speedCompensation.onDspEnabledChanged()
             preferences.edit()
                 .putBoolean(KEY_DSP_ENABLED, enabled)
                 .putString(KEY_SELECTED_PROFILE_ID, profile.id)
                 .apply()
-            return true
+            wasEnabled != enabled
         }
+        if (enabledChanged) speedCompensation.onDspEnabledChanged()
+        return true
     }
 
     private fun applyStudioWorkspace(
@@ -636,15 +634,16 @@ internal class DspProfileRuntime private constructor(
         if (!validStudioWorkspace(workspace)) return false
         val snapshot = workspace.deepCopy()
         val resolved = runCatching { resolveStudioWorkspace(snapshot, enabled, impulse) }.getOrNull() ?: return false
-        synchronized(studioApplyLock) {
+        val enabledChanged = synchronized(studioApplyLock) {
             if (generation != null && generation != studioApplyGeneration.get()) return false
             activeStudioWorkspace.set(snapshot)
             activeProfile.set(snapshot.baseProfileSnapshot)
             val wasEnabled = dspEnabled.getAndSet(enabled)
             runtimeConfig.update(resolved)
-            if (wasEnabled != enabled) speedCompensation.onDspEnabledChanged()
-            return true
+            wasEnabled != enabled
         }
+        if (enabledChanged) speedCompensation.onDspEnabledChanged()
+        return true
     }
 
     private fun validStudioWorkspace(workspace: DspStudioWorkspace): Boolean =
@@ -780,7 +779,7 @@ internal class DspProfileRuntime private constructor(
         private const val KEY_DSP_ENABLED = "enabled"
         private const val KEY_SELECTED_PROFILE_ID = "selected_profile_id"
         private const val DEFAULT_PROFILE_ID = "flat"
-        private const val DSP_SHUTDOWN_FADE_TIMEOUT_MILLIS = 14_000L
+        private const val DSP_SHUTDOWN_FADE_TIMEOUT_MILLIS = 1_500L
         private const val DSP_SHUTDOWN_FADE_POLL_MILLIS = 100L
         private const val DSP_SHUTDOWN_FADE_EPSILON_DB = 0.01
         private val CUSTOM_PROFILE_IDS = setOf("custom1", "custom2")

@@ -286,6 +286,62 @@ class DspSpeedCompensationRuntimeTest {
         assertEquals("the source recovers on the next retry", 4, source.startCount)
     }
 
+    @Test
+    fun concurrentDspToggleAndSettingsUpdatesKeepPublishSequenceMonotonic() {
+        val dspEnabled = java.util.concurrent.atomic.AtomicBoolean(true)
+        val publishedThreadSafe = java.util.Collections.synchronizedList(mutableListOf<DspSpeedCompensationConfig>())
+        val clockNanos = java.util.concurrent.atomic.AtomicLong(0L)
+        DspSpeedCompensationStore(context).reset()
+        val concurrentRuntime = DspSpeedCompensationRuntime(
+            context = context,
+            publishConfig = { publishedThreadSafe += it },
+            dspEnabledProvider = { dspEnabled.get() },
+            nowNanos = { clockNanos.addAndGet(TICK_NANOS) },
+            store = DspSpeedCompensationStore(context),
+            sourceFactory = { source },
+        )
+        concurrentRuntime.updateSettings(SpeedCompensationSettings().withMasterEnabled(true))
+        concurrentRuntime.attachHost()
+
+        val start = java.util.concurrent.CountDownLatch(1)
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val t1 = Thread {
+            try {
+                start.await()
+                repeat(150) { i ->
+                    dspEnabled.set(i % 2 == 0)
+                    concurrentRuntime.onDspEnabledChanged()
+                }
+            } catch (t: Throwable) {
+                failure.compareAndSet(null, t)
+            }
+        }
+        val t2 = Thread {
+            try {
+                start.await()
+                repeat(150) { i ->
+                    concurrentRuntime.setTestSpeed(if (i % 2 == 0) 100.0 else 0.0)
+                    concurrentRuntime.previewSettings(concurrentRuntime.settings())
+                }
+            } catch (t: Throwable) {
+                failure.compareAndSet(null, t)
+            }
+        }
+        t1.start()
+        t2.start()
+        start.countDown()
+        t1.join(10_000)
+        t2.join(10_000)
+
+        assertNull("concurrent runtime access must not throw", failure.get())
+        val snapshot = synchronized(publishedThreadSafe) { publishedThreadSafe.toList() }
+        assertTrue(snapshot.isNotEmpty())
+        assertTrue(
+            "publishSequence must stay strictly monotonic",
+            snapshot.map { it.sequence }.zipWithNext().all { (a, b) -> b > a },
+        )
+    }
+
     private fun assertVolumeOnly() {
         assertTrue(published.all { it.attenuationDb in 0.0..6.0 && it.linearGain in 0.5..1.0 })
         assertTrue(published.map { it.sequence }.zipWithNext().all { (a, b) -> b >= a })

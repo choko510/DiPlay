@@ -103,6 +103,20 @@ class SpeedDiagnosticRecorderTest {
         assertTrue(json.endsWith("]}"))
     }
 
+    @Test
+    fun jsonExportEscapesControlCharactersInStrings() {
+        val recorder = SpeedDiagnosticRecorder()
+        recorder.start(0)
+        recorder.record(sample(100).copy(audioPath = "DSP\tline1\nline2\r\u0001"))
+        recorder.event(200, "EVT\nNAME", "detail\twith\r\ncontrols")
+        val json = recorder.exportJson()
+        assertFalse("raw newline must not appear in JSON", json.contains('\n'))
+        assertFalse("raw carriage return must not appear in JSON", json.contains('\r'))
+        assertFalse("raw tab must not appear in JSON", json.contains('\t'))
+        assertTrue(json.contains("\\tline1\\nline2\\r\\u0001"))
+        assertTrue(json.contains("EVT\\nNAME"))
+    }
+
     private fun sample(elapsed: Long) = SpeedDiagnosticSample(
         elapsedMillis = elapsed,
         wallClockMillis = elapsed,

@@ -59,6 +59,7 @@ class SpeedEstimator(private val config: SpeedEstimatorConfig = SpeedEstimatorCo
     private var pendingJumpCount: Int = 0
     private var hasFix: Boolean = false
 
+    @Synchronized
     fun reset() {
         lastAcceptedNanos = Long.MIN_VALUE
         lastRawKmh = Double.NaN

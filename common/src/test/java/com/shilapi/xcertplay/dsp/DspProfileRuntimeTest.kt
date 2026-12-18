@@ -1429,6 +1429,45 @@ class DspProfileRuntimeTest {
         DspProfileRuntime.resetForTesting()
     }
 
+    @Test
+    fun explicitMasterDisableCompletesEvenWhenSpeedShutdownFadeTimesOut() {
+        val context: Application = RuntimeEnvironment.getApplication()
+        val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+        preferences.edit().clear().commit()
+        DspProfileRuntime.resetForTesting()
+        val runtime = DspProfileRuntime.get(context)
+        try {
+            runtime.setMasterEnabled(true)
+            assertTrue(runtime.isDspEnabled())
+            runtime.speedCompensation.updateSettings(
+                com.shilapi.xcertplay.speed.SpeedCompensationSettings().withMasterEnabled(true),
+            )
+            runtime.speedCompensation.attachHost()
+            assertTrue(
+                "speed compensation should be attenuating before DSP OFF",
+                runtime.speedCompensation.dspShutdownAttenuationDb() > 1.0,
+            )
+
+            val completed = CountDownLatch(1)
+            runtime.setMasterEnabledAsync(false) { completed.countDown() }
+
+            // Advance past the bounded shutdown fade timeout without letting a 10s ramp finish.
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (completed.count > 0L && System.nanoTime() < deadline) {
+                shadowOf(Looper.getMainLooper()).idleFor(250, TimeUnit.MILLISECONDS)
+                Thread.sleep(5)
+            }
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertTrue("explicit DSP OFF callback must complete", completed.await(0, TimeUnit.MILLISECONDS))
+            assertFalse("explicit DSP OFF must not be silently cancelled on timeout", runtime.isDspEnabled())
+            assertFalse(runtime.configProvider.snapshot().enabled)
+        } finally {
+            runtime.speedCompensation.detachHost()
+            DspProfileRuntime.resetForTesting()
+        }
+    }
+
     private companion object {
         const val PREFERENCES_NAME = "dsp_profile_selection"
         const val KEY_DSP_ENABLED = "enabled"

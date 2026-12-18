@@ -10,7 +10,7 @@
 #define DSP_SPEED_COMP_RAMP_MIN_FRAMES 1
 #define DSP_SPEED_COMP_MIN_LINEAR_GAIN 0.5
 #define DSP_SPEED_COMP_MAX_LINEAR_GAIN 1.0
-#define DSP_SPEED_COMP_TARGET_EPSILON 1.0e-9
+#define DSP_SPEED_COMP_TARGET_EPSILON 1.0e-6f
 
 int dsp_speed_comp_config_is_valid(const dsp_speed_comp_config *config) {
     return config != NULL && isfinite(config->linear_gain) &&
@@ -57,7 +57,7 @@ int dsp_speed_comp_set_config(dsp_speed_comp *comp, const dsp_speed_comp_config 
 int dsp_speed_comp_apply_hot(dsp_speed_comp *comp, const dsp_speed_comp_config *config) {
     if (comp == NULL || comp->sample_rate < 8000 || !dsp_speed_comp_config_is_valid(config)) return 0;
     const float next = (float)config->linear_gain;
-    if (fabsf(next - comp->target_gain) < (float)DSP_SPEED_COMP_TARGET_EPSILON) {
+    if (fabsf(next - comp->target_gain) < DSP_SPEED_COMP_TARGET_EPSILON) {
         // Repeated identical updates must not restart the ramp.
         return 1;
     }

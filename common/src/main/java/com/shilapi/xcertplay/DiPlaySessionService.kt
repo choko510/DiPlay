@@ -23,15 +23,19 @@ internal data class SessionForegroundState(
     val locationTypeRequested: Boolean,
     val carPlayLocationActive: Boolean,
     val speedLocationActive: Boolean,
+    val locationTypeApplied: Boolean = locationTypeRequested,
 )
 
 /** Keeps an explicitly started connection alive when another car app is in the foreground. */
 class DiPlaySessionService : Service() {
+    internal var startForegroundTypedForTest: ((Int, Notification, Int) -> Unit)? = null
     private var locationRequested = false
+    private var locationTypeApplied = false
     private var carPlayLocationActive = false
     private var speedLocationActive = false
     private val retryHandler = Handler(Looper.getMainLooper())
     private val retryLocationType = Runnable {
+        updateLocationRequested()
         if (locationRequested) publishForeground()
     }
 
@@ -124,18 +128,29 @@ class DiPlaySessionService : Service() {
         retryHandler.removeCallbacks(retryLocationType)
         val baseTypes = foregroundTypes(includeLocation = false)
         if (!locationRequested) {
-            startForeground(1, notification, baseTypes)
+            locationTypeApplied = false
+            callStartForegroundTyped(1, notification, baseTypes)
             return
         }
         try {
-            startForeground(1, notification, baseTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            callStartForegroundTyped(1, notification, baseTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            locationTypeApplied = true
         } catch (error: SecurityException) {
             // A while-in-use location requirement can be unavailable while only the background
             // service runs. Keep the connection alive and retry once the app can use location.
             Log.w(TAG, "Location foreground type unavailable error=${error.javaClass.simpleName}")
-            locationRequested = false
-            startForeground(1, notification, baseTypes)
+            locationTypeApplied = false
+            callStartForegroundTyped(1, notification, baseTypes)
             retryHandler.postDelayed(retryLocationType, LOCATION_TYPE_RETRY_MILLIS)
+        }
+    }
+
+    private fun callStartForegroundTyped(id: Int, notification: Notification, types: Int) {
+        val testHook = startForegroundTypedForTest
+        if (testHook != null) {
+            testHook(id, notification, types)
+        } else {
+            startForeground(id, notification, types)
         }
     }
 
@@ -175,6 +190,7 @@ class DiPlaySessionService : Service() {
                 locationTypeRequested = service.locationRequested,
                 carPlayLocationActive = service.carPlayLocationActive,
                 speedLocationActive = service.speedLocationActive,
+                locationTypeApplied = service.locationTypeApplied,
             )
         }
 

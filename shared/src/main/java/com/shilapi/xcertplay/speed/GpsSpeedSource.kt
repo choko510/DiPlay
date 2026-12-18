@@ -31,7 +31,7 @@ class GpsSpeedSource(
     private val updateIntervalMillis: Long = DEFAULT_UPDATE_INTERVAL_MILLIS,
 ) : SpeedSource {
     private val applicationContext = context.applicationContext
-    private val locationManager =
+    private val locationManager: LocationManager? =
         applicationContext.getSystemService(LocationManager::class.java)
     private val hub = AndroidLocationHub.get(applicationContext)
     private val lock = Any()
@@ -119,7 +119,8 @@ class GpsSpeedSource(
             }
             this.listener = listener
             lastAcceptedNanos = Long.MIN_VALUE
-            if (!locationManager.isProviderEnabled(provider)) {
+            val manager = locationManager
+            if (manager == null || !manager.isProviderEnabled(provider)) {
                 status = SpeedSourceStatus(
                     SpeedGpsState.PROVIDER_DISABLED,
                     provider = provider,
@@ -183,7 +184,7 @@ class GpsSpeedSource(
             PackageManager.PERMISSION_GRANTED
 
     private fun selectProvider(): String? {
-        val providers = runCatching { locationManager.allProviders }.getOrDefault(emptyList())
+        val providers = runCatching { locationManager?.allProviders.orEmpty() }.getOrDefault(emptyList())
         return when {
             LocationManager.GPS_PROVIDER in providers -> LocationManager.GPS_PROVIDER
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&

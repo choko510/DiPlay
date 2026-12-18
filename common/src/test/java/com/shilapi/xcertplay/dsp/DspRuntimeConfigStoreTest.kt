@@ -1,5 +1,6 @@
 package com.shilapi.xcertplay.dsp
 
+import com.shilapi.xcertplay.media.dsp.DspDiagnosticsSnapshot
 import com.shilapi.xcertplay.media.dsp.DspRuntimeConfig
 import com.shilapi.xcertplay.media.dsp.DspSpeedCompensationConfig
 import com.shilapi.xcertplay.media.dsp.DspRendererApplyPhase
@@ -362,5 +363,55 @@ class DspRuntimeConfigStoreTest {
         assertEquals(44_100, store.activePlaybackSampleRateHz())
         store.reportPlaybackSampleRate(firstOwner, null)
         assertEquals(null, store.activePlaybackSampleRateHz())
+    }
+
+    @Test
+    fun clearSpeedCompensationAppliedRetriesUnderSeqlockContention() {
+        val store = DspRuntimeConfigStore(DspRuntimeConfig(enabled = true))
+        store.claimSpeedCompensationTelemetryOwner(10L)
+        store.reportSpeedCompensationApplied(10L, 1L, 0.75, 0.75)
+
+        val keepWriting = java.util.concurrent.atomic.AtomicBoolean(true)
+        val writerStarted = CountDownLatch(1)
+        val writer = Thread {
+            writerStarted.countDown()
+            var seq = 2L
+            while (keepWriting.get()) {
+                store.reportSpeedCompensationApplied(10L, seq++, 0.75, 0.75)
+            }
+        }
+        writer.start()
+        assertTrue(writerStarted.await(5, TimeUnit.SECONDS))
+        try {
+            repeat(100) {
+                store.clearSpeedCompensationApplied(10L)
+            }
+        } finally {
+            keepWriting.set(false)
+            writer.join(5_000)
+        }
+        store.clearSpeedCompensationApplied(10L)
+        assertNull("clear must never be lost after contention", store.speedCompensationApplied())
+    }
+
+    @Test
+    fun audioPathDiagnosticsRegistrationUnregistersWithoutClobberingNewerOwner() {
+        val store = DspRuntimeConfigStore(DspRuntimeConfig(enabled = true))
+        val firstSnapshot = DspDiagnosticsSnapshot(available = true, audioPath = "DSP", ownerToken = 1L)
+        val secondSnapshot = DspDiagnosticsSnapshot(available = true, audioPath = "DSP", ownerToken = 2L)
+
+        val firstReg = store.registerAudioPathDiagnostics { firstSnapshot }
+        assertEquals(firstSnapshot, store.audioPathDiagnostics())
+
+        val secondReg = store.registerAudioPathDiagnostics { secondSnapshot }
+        assertEquals(secondSnapshot, store.audioPathDiagnostics())
+
+        // Closing the older registration must not clear the newer owner's source.
+        firstReg.close()
+        assertEquals(secondSnapshot, store.audioPathDiagnostics())
+
+        // Closing the active registration releases the reference.
+        secondReg.close()
+        assertNull(store.audioPathDiagnostics())
     }
 }

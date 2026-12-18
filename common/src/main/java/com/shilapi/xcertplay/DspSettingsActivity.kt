@@ -36,6 +36,9 @@ class DspSettingsActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        if (isChangingConfigurations) {
+            DiPlayUiFocus.announceReturn(this, DiPlaySurface.DSP_SETTINGS)
+        }
         DiPlayUiFocus.stopped(this)
         super.onStop()
     }

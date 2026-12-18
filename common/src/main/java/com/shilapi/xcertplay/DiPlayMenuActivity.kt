@@ -65,6 +65,7 @@ class DiPlayMenuActivity : ComponentActivity() {
         super.onResume()
         DiPlayUiFocus.resumed(this, DiPlaySurface.MENU)
         if (resources.configuration.locales[0].language != AppLanguage.get(this)) {
+            DiPlayUiFocus.navigatingTo(this, DiPlaySurface.MENU)
             recreate()
             return
         }
@@ -73,6 +74,9 @@ class DiPlayMenuActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        if (isChangingConfigurations) {
+            DiPlayUiFocus.announceReturn(this, DiPlaySurface.MENU)
+        }
         DiPlayUiFocus.stopped(this)
         super.onStop()
     }
@@ -85,7 +89,6 @@ class DiPlayMenuActivity : ComponentActivity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(statusRefresh)
-        DiPlayUiFocus.paused(this)
         super.onDestroy()
     }
 

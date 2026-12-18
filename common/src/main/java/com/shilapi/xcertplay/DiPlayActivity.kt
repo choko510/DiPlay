@@ -145,6 +145,9 @@ class DiPlayActivity : ComponentActivity() {
         resumeDeferredHostLaunches()
     }
     override fun onStop() {
+        if (isChangingConfigurations) {
+            DiPlayUiFocus.announceReturn(this, currentSurface())
+        }
         DiPlayUiFocus.stopped(this)
         super.onStop()
     }
@@ -405,13 +408,22 @@ class DiPlayActivity : ComponentActivity() {
                     button(getString(R.string.ui_iphone_usb_autolaunch_open_connected), false) {
                         if (candidates.size != 1) {
                             toast(getString(R.string.ui_iphone_usb_autolaunch_ambiguous))
-                        } else if (!IphoneUsbAutoLaunchDispatcher.dispatch(
-                                this,
-                                candidates.single().identity,
-                                IphoneUsbAutoLaunchSource.SETTINGS,
-                            )
-                        ) {
-                            toast(getString(R.string.ui_iphone_usb_autolaunch_open_failed))
+                        } else {
+                            val token = DiPlayUiFocus.navigatingTo(this, DiPlaySurface.CARPLAY_HOST)
+                            val dispatched = try {
+                                IphoneUsbAutoLaunchDispatcher.dispatch(
+                                    this,
+                                    candidates.single().identity,
+                                    IphoneUsbAutoLaunchSource.SETTINGS,
+                                )
+                            } catch (error: RuntimeException) {
+                                DiPlayUiFocus.cancelNavigation(this, token)
+                                throw error
+                            }
+                            if (!dispatched) {
+                                DiPlayUiFocus.cancelNavigation(this, token)
+                                toast(getString(R.string.ui_iphone_usb_autolaunch_open_failed))
+                            }
                         }
                     },
                     matchButton(8, 60),
@@ -576,7 +588,10 @@ class DiPlayActivity : ComponentActivity() {
                         if (CarPlayBackgroundSession.hasSession()) {
                             startService(Intent(this, DiPlaySessionService::class.java))
                         }
-                        if (Build.VERSION.SDK_INT < 33) recreate()
+                        if (Build.VERSION.SDK_INT < 33) {
+                            DiPlayUiFocus.navigatingTo(this, currentSurface())
+                            recreate()
+                        }
                     }
                 }
                 .setNegativeButton(getString(R.string.ui_cancel), null)

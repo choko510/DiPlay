@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.shilapi.xcertplay
 
+import android.content.Context
+import android.app.NotificationManager
+import android.Manifest
 import android.app.Application
 import android.content.Intent
 import android.os.Looper
@@ -336,5 +339,137 @@ class CarPlayHostUiRequestTest {
 
     private fun invokeLifecycle(host: CarPlayHostActivity, name: String) {
         android.app.Activity::class.java.getDeclaredMethod(name).apply { isAccessible = true }.invoke(host)
+    }
+
+    @Test
+    fun restoreTransportLaunchFailureHoldsInRestartQueueWithoutIphoneNotification() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val notifications = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        notifications.cancelAll()
+        val host = launchHost()
+
+        host.restartHostAfterShutdown(
+            CarPlayHostActions.OPEN_CARPLAY,
+            recovery = CarPlayHostRecovery.RESTORE_TRANSPORT,
+            launchActivity = { throw IllegalStateException("background launch blocked") },
+        )
+
+        assertTrue(
+            "failed wireless restore should be held for retry",
+            CarPlayHostRestartQueue.isPendingForTesting(),
+        )
+        assertEquals(
+            "wireless restore failure must not show an iPhone USB notification",
+            0,
+            shadowOf(notifications).allNotifications.size,
+        )
+
+        CarPlayHostRestartQueue.resume(host)
+        val replayed = startedHostIntents(host)
+        assertEquals(1, replayed.size)
+        assertEquals(
+            CarPlayHostActions.OPEN_CARPLAY,
+            CarPlayHostActions.consumeInternalAction(replayed.single()),
+        )
+    }
+
+    @Test
+    fun ch341HandoverFailureWithoutIdentityDoesNotShowIphoneNotification() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val notifications = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        notifications.cancelAll()
+        val host = launchHost()
+
+        // 1) Launch failure on CH341 path (identity == null)
+        host.restartHostAfterShutdown(
+            CarPlayHostActions.OPEN_CARPLAY,
+            identity = null,
+            recovery = CarPlayHostRecovery.WIRED_USB,
+            launchActivity = { throw IllegalStateException("launch blocked") },
+        )
+        assertEquals(
+            "CH341 launch failure must not show an iPhone USB notification",
+            0,
+            shadowOf(notifications).allNotifications.size,
+        )
+
+        // 2) Held while settings are open with no CH341 attached (kept == false, identity == null)
+        DiPlayUiFocus.resumed(Any(), DiPlaySurface.SETTINGS)
+        host.restartHostAfterShutdown(
+            CarPlayHostActions.OPEN_CARPLAY,
+            identity = null,
+            recovery = CarPlayHostRecovery.WIRED_USB,
+        )
+        assertEquals(
+            "unkept CH341 hold must not show an iPhone USB notification",
+            0,
+            shadowOf(notifications).allNotifications.size,
+        )
+    }
+
+    @Test
+    fun iphoneHandoverLaunchFailureStillShowsIphoneNotification() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val notifications = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        notifications.cancelAll()
+        val host = launchHost()
+        val identity = UsbAttachDeviceIdentity(1, "/dev/bus/usb/001/002", 0x05ac, 0x12a8)
+
+        host.restartHostAfterShutdown(
+            CarPlayHostActions.AUTO_IPHONE_USB_ATTACHED,
+            identity = identity,
+            recovery = CarPlayHostRecovery.WIRED_USB,
+            launchActivity = { throw IllegalStateException("launch blocked") },
+        )
+
+        assertEquals(
+            "iPhone USB launch failure should still notify the user",
+            1,
+            shadowOf(notifications).allNotifications.size,
+        )
+    }
+
+    @Test
+    fun diPlaySettingsRecreateKeepsSettingsFocusProtectedAcrossStop() {
+        val intent = Intent(app, DiPlayActivity::class.java).putExtra("page", "settings")
+        val controller = Robolectric.buildActivity(DiPlayActivity::class.java, intent)
+            .create()
+            .start()
+            .resume()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(DiPlaySurface.SETTINGS, DiPlayUiFocus.current())
+
+        // Simulate configuration-change recreate (e.g. language change).
+        controller.configurationChange()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(
+            "recreating DiPlayActivity on settings must keep SETTINGS protected",
+            DiPlaySurface.SETTINGS,
+            DiPlayUiFocus.current(),
+        )
+        assertTrue(DiPlayUiFocus.isUserNavigationTarget())
+    }
+
+    @Test
+    fun diPlayMenuRecreateKeepsMenuFocusProtectedAcrossStop() {
+        val controller = Robolectric.buildActivity(DiPlayMenuActivity::class.java)
+            .create()
+            .start()
+            .resume()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(DiPlaySurface.MENU, DiPlayUiFocus.current())
+
+        // Explicitly announce and stop as happens on language-change recreate().
+        val menu = controller.get()
+        DiPlayUiFocus.navigatingTo(menu, DiPlaySurface.MENU)
+        controller.pause().stop()
+
+        assertEquals(
+            "recreating DiPlayMenuActivity must keep MENU protected across onStop",
+            DiPlaySurface.MENU,
+            DiPlayUiFocus.current(),
+        )
+        assertTrue(DiPlayUiFocus.isUserNavigationTarget())
     }
 }

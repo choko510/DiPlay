@@ -286,4 +286,53 @@ class IphoneUsbAutoLaunchFocusTest {
             },
         )
     }
+
+    @Test
+    fun normalAttachWithinDebounceWindowAfterBeingHeldForSettingsIsNotIgnoredAsDuplicate() {
+        val attached = attachIphone()
+        DiPlayUiFocus.resumed(this, DiPlaySurface.SETTINGS)
+
+        // Held while settings are open; must not consume the 1.5s duplicate debounce window.
+        assertFalse(
+            IphoneUsbAutoLaunchDispatcher.dispatch(context, attached, IphoneUsbAutoLaunchSource.ATTACH),
+        )
+        assertNull(shadowOf(app).nextStartedActivity)
+
+        // User immediately leaves settings and a fresh normal ATTACH arrives within 1.5s.
+        DiPlayUiFocus.resumed(this, DiPlaySurface.CARPLAY_HOST)
+        assertTrue(
+            "a normal attach after a held attempt must not be swallowed as IgnoreDuplicate",
+            IphoneUsbAutoLaunchDispatcher.dispatch(context, attached, IphoneUsbAutoLaunchSource.ATTACH),
+        )
+
+        val started = shadowOf(app).nextStartedActivity
+        assertNotNull("the host should launch immediately", started)
+        assertEquals(CarPlayHostActivity::class.java.name, started?.component?.className)
+        assertEquals(
+            CarPlayHostActions.AUTO_IPHONE_USB_ATTACHED,
+            CarPlayHostActions.consumeInternalAction(started!!),
+        )
+    }
+
+    @Test
+    fun deferredReplayHeldAgainForSettingsPreservesHostLaunchState() {
+        val attached = attachIphone()
+        val state = CarPlayHostLaunchState(HostLayoutMode.CARPLAY_YOUTUBE_SPLIT, 0.42f, null)
+        IphoneUsbAutoLaunchDispatcher.deferTransition(attached, IphoneUsbAutoLaunchSource.ATTACH, state)
+
+        // While settings are open, deferring again or replaying must keep the saved launch state.
+        DiPlayUiFocus.resumed(this, DiPlaySurface.SETTINGS)
+        IphoneUsbAutoLaunchDispatcher.resumeDeferred(context)
+        assertNull(shadowOf(app).nextStartedActivity)
+
+        // Leaving settings replays with the preserved hostLaunchState.
+        DiPlayUiFocus.resumed(this, DiPlaySurface.CARPLAY_HOST)
+        IphoneUsbAutoLaunchDispatcher.resumeDeferred(context)
+
+        val started = shadowOf(app).nextStartedActivity
+        assertNotNull(started)
+        val request = CarPlayHostActions.consumeInternalRequest(started!!)
+        assertEquals(CarPlayHostActions.AUTO_IPHONE_USB_ATTACHED, request?.action)
+        assertEquals(state, request?.hostLaunchState)
+    }
 }

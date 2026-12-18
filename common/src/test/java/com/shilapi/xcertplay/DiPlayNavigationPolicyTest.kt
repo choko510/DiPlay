@@ -344,4 +344,94 @@ class DiPlayNavigationPolicyTest {
             DiPlayUiFocus.current(),
         )
     }
+
+    @Test
+    fun stoppedAfterNavigatingToNoneReleasesTheOwnerReference() {
+        val menu = Any()
+        DiPlayUiFocus.resumed(menu, DiPlaySurface.MENU)
+        DiPlayUiFocus.navigatingTo(menu, DiPlaySurface.NONE)
+        assertTrue(DiPlayUiFocus.hasOwnerForTesting())
+
+        DiPlayUiFocus.stopped(menu)
+
+        assertEquals(DiPlaySurface.NONE, DiPlayUiFocus.current())
+        assertFalse("stopped on NONE must release the owner reference", DiPlayUiFocus.hasOwnerForTesting())
+    }
+
+    @Test
+    fun stoppedAfterAnnounceReturnToNoneReleasesTheOwnerReference() {
+        val settings = Any()
+        DiPlayUiFocus.resumed(settings, DiPlaySurface.SETTINGS)
+        DiPlayUiFocus.announceReturn(settings, DiPlaySurface.NONE)
+        assertTrue(DiPlayUiFocus.hasOwnerForTesting())
+
+        DiPlayUiFocus.stopped(settings)
+
+        assertEquals(DiPlaySurface.NONE, DiPlayUiFocus.current())
+        assertFalse("stopped on NONE return must release the owner reference", DiPlayUiFocus.hasOwnerForTesting())
+    }
+
+    @Test
+    fun announcedNavigationProtectionExpiresIfDestinationNeverResumesAfterStop() {
+        var now = 1_000L
+        DiPlayUiFocus.setClockForTesting { now }
+        val host = Any()
+        DiPlayUiFocus.resumed(host, DiPlaySurface.CARPLAY_HOST)
+        DiPlayUiFocus.navigatingTo(host, DiPlaySurface.SETTINGS)
+        DiPlayUiFocus.stopped(host)
+
+        now += DiPlayUiFocus.ANNOUNCED_NAVIGATION_GRACE_MS - 1L
+        assertEquals(
+            "protection remains active within the transition grace window",
+            DiPlaySurface.SETTINGS,
+            DiPlayUiFocus.current(),
+        )
+        assertTrue(DiPlayUiFocus.isUserNavigationTarget())
+
+        now += 1L
+        assertEquals(
+            "protection expires once the grace window elapses without destination resume",
+            DiPlaySurface.NONE,
+            DiPlayUiFocus.current(),
+        )
+        assertFalse(DiPlayUiFocus.isUserNavigationTarget())
+        assertFalse("expired navigation releases the owner reference", DiPlayUiFocus.hasOwnerForTesting())
+    }
+
+    @Test
+    fun announcedReturnProtectionExpiresIfParentNeverResumesAfterStop() {
+        var now = 10_000L
+        DiPlayUiFocus.setClockForTesting { now }
+        val dsp = Any()
+        DiPlayUiFocus.resumed(dsp, DiPlaySurface.DSP_SETTINGS)
+        DiPlayUiFocus.announceReturn(dsp, DiPlaySurface.SETTINGS)
+        DiPlayUiFocus.stopped(dsp)
+
+        now += DiPlayUiFocus.ANNOUNCED_NAVIGATION_GRACE_MS
+        assertEquals(DiPlaySurface.NONE, DiPlayUiFocus.current())
+        assertFalse(DiPlayUiFocus.isUserNavigationTarget())
+        assertFalse(DiPlayUiFocus.hasOwnerForTesting())
+    }
+
+    @Test
+    fun resumedDestinationClearsTheTransitionGraceTimer() {
+        var now = 5_000L
+        DiPlayUiFocus.setClockForTesting { now }
+        val host = Any()
+        val settings = Any()
+        DiPlayUiFocus.resumed(host, DiPlaySurface.CARPLAY_HOST)
+        DiPlayUiFocus.navigatingTo(host, DiPlaySurface.SETTINGS)
+        DiPlayUiFocus.stopped(host)
+
+        now += 1_000L
+        DiPlayUiFocus.resumed(settings, DiPlaySurface.SETTINGS)
+
+        now += DiPlayUiFocus.ANNOUNCED_NAVIGATION_GRACE_MS * 10L
+        assertEquals(
+            "a resumed destination is not expired by the transition safety valve",
+            DiPlaySurface.SETTINGS,
+            DiPlayUiFocus.current(),
+        )
+        assertTrue(DiPlayUiFocus.isUserNavigationTarget())
+    }
 }

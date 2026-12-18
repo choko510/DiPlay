@@ -37,9 +37,14 @@ internal enum class DiPlaySurface {
  * so those receivers restore the screen they cover with [transientOverlayResumed].
  */
 internal object DiPlayUiFocus {
+    internal const val ANNOUNCED_NAVIGATION_GRACE_MS = 5_000L
+    private val DEFAULT_CLOCK_MILLIS: () -> Long = { System.nanoTime() / 1_000_000L }
+
+    private var clockMillis: () -> Long = DEFAULT_CLOCK_MILLIS
     private var owner: Any? = null
     private var surface: DiPlaySurface = DiPlaySurface.NONE
     private var navigationAnnounced = false
+    private var navigationStoppedAtMillis: Long? = null
     private var coveredSurface: DiPlaySurface = DiPlaySurface.NONE
     private val overlays = mutableListOf<Any>()
     private var ownerLeftWhileCovered = false
@@ -59,6 +64,7 @@ internal object DiPlayUiFocus {
         this.owner = owner
         this.surface = surface
         navigationAnnounced = false
+        navigationStoppedAtMillis = null
         coveredSurface = DiPlaySurface.NONE
         overlays.clear()
         ownerLeftWhileCovered = false
@@ -68,6 +74,7 @@ internal object DiPlayUiFocus {
     /** The screen is only covered; the user has not chosen another one. */
     @Synchronized
     fun paused(owner: Any) {
+        expireStaleNavigationIfNeeded()
         if (this.owner !== owner) return
         if (surface == DiPlaySurface.NONE) return
         coveredSurface = surface
@@ -75,13 +82,24 @@ internal object DiPlayUiFocus {
 
     /**
      * The screen left the foreground, so the user is no longer looking at DiPlay. The announced
-     * destination keeps the display until it resumes.
+     * destination keeps the display until it resumes, bounded by [ANNOUNCED_NAVIGATION_GRACE_MS]
+     * in case the destination never resumes.
      */
     @Synchronized
     fun stopped(owner: Any) {
+        expireStaleNavigationIfNeeded()
         if (this.owner !== owner) return
         coveredSurface = DiPlaySurface.NONE
-        if (navigationAnnounced) return
+        if (surface == DiPlaySurface.NONE) {
+            release()
+            return
+        }
+        if (navigationAnnounced) {
+            if (navigationStoppedAtMillis == null) {
+                navigationStoppedAtMillis = clockMillis()
+            }
+            return
+        }
         if (overlays.isNotEmpty()) {
             // A transparent receiver is still on top; it releases the screen when it finishes.
             ownerLeftWhileCovered = true
@@ -90,10 +108,22 @@ internal object DiPlayUiFocus {
         release()
     }
 
+    private fun expireStaleNavigationIfNeeded() {
+        val stoppedAt = navigationStoppedAtMillis ?: return
+        if (!navigationAnnounced) {
+            navigationStoppedAtMillis = null
+            return
+        }
+        if (clockMillis() - stoppedAt >= ANNOUNCED_NAVIGATION_GRACE_MS) {
+            release()
+        }
+    }
+
     private fun release() {
         owner = null
         surface = DiPlaySurface.NONE
         navigationAnnounced = false
+        navigationStoppedAtMillis = null
         coveredSurface = DiPlaySurface.NONE
         overlays.clear()
         ownerLeftWhileCovered = false
@@ -107,23 +137,27 @@ internal object DiPlayUiFocus {
      */
     @Synchronized
     fun navigatingTo(owner: Any, surface: DiPlaySurface): Long {
+        expireStaleNavigationIfNeeded()
         nextNavigationToken += 1
         lastNavigation = Navigation(nextNavigationToken, this.owner, this.surface, navigationAnnounced)
         this.owner = owner
         this.surface = surface
         navigationAnnounced = true
+        navigationStoppedAtMillis = null
         return nextNavigationToken
     }
 
     /** Reverts one announced navigation that never reached its destination. */
     @Synchronized
     fun cancelNavigation(owner: Any, token: Long) {
+        expireStaleNavigationIfNeeded()
         val navigation = lastNavigation ?: return
         if (navigation.token != token) return
         if (this.owner !== owner) return
         this.owner = navigation.previousOwner
         this.surface = navigation.previousSurface
         navigationAnnounced = navigation.previousAnnounced
+        navigationStoppedAtMillis = null
         lastNavigation = null
     }
 
@@ -133,10 +167,12 @@ internal object DiPlayUiFocus {
      */
     @Synchronized
     fun announceReturn(owner: Any, surface: DiPlaySurface) {
+        expireStaleNavigationIfNeeded()
         if (this.owner !== owner) return
         if (navigationAnnounced) return
         this.surface = surface
         navigationAnnounced = true
+        navigationStoppedAtMillis = null
     }
 
     /**
@@ -147,6 +183,7 @@ internal object DiPlayUiFocus {
      */
     @Synchronized
     fun transientOverlayResumed(owner: Any) {
+        expireStaleNavigationIfNeeded()
         if (surface == DiPlaySurface.NONE && coveredSurface == DiPlaySurface.NONE) return
         if (overlays.none { it === owner }) overlays.add(owner)
     }
@@ -157,26 +194,48 @@ internal object DiPlayUiFocus {
      */
     @Synchronized
     fun transientOverlayFinished(owner: Any) {
+        expireStaleNavigationIfNeeded()
         val removed = overlays.removeAll { it === owner }
         if (!removed) return
         // Another receiver may still be on top of the same screen.
         if (overlays.isNotEmpty()) return
         if (!ownerLeftWhileCovered) return
-        if (navigationAnnounced) {
+        if (navigationAnnounced && surface != DiPlaySurface.NONE) {
             ownerLeftWhileCovered = false
+            if (navigationStoppedAtMillis == null) {
+                navigationStoppedAtMillis = clockMillis()
+            }
             return
         }
         release()
     }
 
     @Synchronized
-    fun current(): DiPlaySurface = surface
+    fun current(): DiPlaySurface {
+        expireStaleNavigationIfNeeded()
+        return surface
+    }
 
     @Synchronized
-    fun isUserNavigationTarget(): Boolean = surface.isUserNavigationTarget
+    fun isUserNavigationTarget(): Boolean {
+        expireStaleNavigationIfNeeded()
+        return surface.isUserNavigationTarget
+    }
 
     @Synchronized
     fun reset() {
         release()
+        clockMillis = DEFAULT_CLOCK_MILLIS
+    }
+
+    @Synchronized
+    internal fun setClockForTesting(clock: () -> Long) {
+        clockMillis = clock
+    }
+
+    @Synchronized
+    internal fun hasOwnerForTesting(): Boolean {
+        expireStaleNavigationIfNeeded()
+        return owner != null
     }
 }

@@ -581,7 +581,7 @@ internal object IphoneUsbAutoLaunchDispatcher {
             Log.i(TAG, "event=APPLE_USB_AUTO_ATTACH source=${source.label} result=${validation.rejectionLabel()}")
             return DispatchOutcome.REJECTED
         }
-        if (requests.replaceDuringHandoff(DeferredIphoneUsbAutoLaunch(identity, source))) {
+        if (requests.replaceDuringHandoff(DeferredIphoneUsbAutoLaunch(identity, source, hostLaunchState))) {
             Log.i(TAG, "event=APPLE_USB_AUTO_ATTACH source=${source.label} result=queued_during_handoff")
             return DispatchOutcome.ACCEPTED
         }
@@ -612,7 +612,7 @@ internal object IphoneUsbAutoLaunchDispatcher {
                 } else DispatchOutcome.ACCEPTED
             }
             IphoneUsbAutoLaunchDecision.DeferToCurrentSession -> {
-                deferTransition(identity, source)
+                deferTransition(identity, source, hostLaunchState)
                 Log.i(TAG, "event=APPLE_USB_AUTO_ATTACH source=${source.label} result=defer_to_controller")
                 DispatchOutcome.RETRY
             }
@@ -622,7 +622,8 @@ internal object IphoneUsbAutoLaunchDispatcher {
             }
             is IphoneUsbAutoLaunchDecision.Launch -> {
                 if (shouldDeferAutomaticHostLaunch(source, DiPlayUiFocus.current())) {
-                    deferTransition(identity, source)
+                    coordinator.cancelDispatch(identity, decision.generation)
+                    deferTransition(identity, source, hostLaunchState)
                     Log.i(
                         TAG,
                         "event=APPLE_USB_AUTO_ATTACH source=${source.label} " +
@@ -659,7 +660,7 @@ internal object IphoneUsbAutoLaunchDispatcher {
                     // The user may have opened settings while the USB inventory was re-read.
                     if (shouldDeferAutomaticHostLaunch(source, DiPlayUiFocus.current())) {
                         coordinator.cancelDispatch(identity, decision.generation)
-                        deferTransition(identity, source)
+                        deferTransition(identity, source, hostLaunchState)
                         Log.i(
                             TAG,
                             "event=APPLE_USB_AUTO_ATTACH source=${source.label} " +

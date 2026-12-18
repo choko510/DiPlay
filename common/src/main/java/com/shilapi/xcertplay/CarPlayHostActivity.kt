@@ -1381,6 +1381,7 @@ class CarPlayHostActivity : ComponentActivity() {
         identity: UsbAttachDeviceIdentity? = null,
         hostLaunchState: CarPlayHostLaunchState? = null,
         recovery: CarPlayHostRecovery = CarPlayHostRecovery.WIRED_USB,
+        launchActivity: (Intent) -> Unit = ::startActivity,
     ) {
         if (DiPlayUiFocus.isUserNavigationTarget()) {
             val kept = when {
@@ -1402,7 +1403,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 // wired host comes back on its own once the user leaves DiPlay settings.
                 else -> CarPlayUsbAttachDispatcher.holdVerifiedCh341(this)
             }
-            if (!kept) IphoneUsbAutoLaunchNotification.show(this)
+            if (!kept && identity != null) IphoneUsbAutoLaunchNotification.show(this)
             Log.i(
                 TAG,
                 "event=APPLE_USB_AUTO_ATTACH source=handover result=held_for_user_navigation " +
@@ -1411,17 +1412,21 @@ class CarPlayHostActivity : ComponentActivity() {
             return
         }
         try {
-            startActivity(
+            launchActivity(
                 CarPlayHostActions.createInternalIntent(this, action, identity, hostLaunchState),
             )
         } catch (error: RuntimeException) {
             Log.w(
                 TAG,
                 "event=APPLE_USB_AUTO_ATTACH source=handover result=launch_failed " +
-                    "error=${error.javaClass.simpleName}",
+                    "error=${error.javaClass.simpleName} recovery=$recovery",
             )
-            identity?.let(IphoneUsbAutoLaunchDispatcher::failLaunch)
-            IphoneUsbAutoLaunchNotification.show(this)
+            if (recovery == CarPlayHostRecovery.RESTORE_TRANSPORT) {
+                CarPlayHostRestartQueue.hold()
+            } else if (identity != null) {
+                IphoneUsbAutoLaunchDispatcher.failLaunch(identity)
+                IphoneUsbAutoLaunchNotification.show(this)
+            }
         }
     }
 
@@ -1526,7 +1531,6 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        DiPlayUiFocus.paused(this)
         dspHostExitActivityGeneration += 1
         dspHostExitRequests.clear()
         SplitPerformanceTracer.endAsync("diplay.split.total", splitTraceCookie)

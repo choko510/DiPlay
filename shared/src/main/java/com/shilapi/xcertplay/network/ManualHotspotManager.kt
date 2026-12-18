@@ -132,6 +132,7 @@ class ManualHotspotManager(
                     bssid = localInterface.hardwareAddress,
                     interfaceName = localInterface.name,
                     hostAddress = localInterface.hostAddress,
+                    hostAddresses = localInterface.hostAddresses,
                     bandLabel = when (expectedBand) {
                         ManualHotspotBand.GHZ_2_4 -> "2.4 GHz"
                         ManualHotspotBand.GHZ_5 -> "5 GHz"
@@ -213,13 +214,16 @@ class ManualHotspotManager(
             .filter { isUsableInterface(it, primaryInterface) }
             .mapNotNull { networkInterface ->
                 networkInterface.hotspotAddress()?.let { address ->
+                    val allAddresses = networkInterface.hotspotAddresses(address)
+                    val isUp = runCatching { networkInterface.isUp }.getOrDefault(false)
                     LocalHotspotInterface(
                         name = networkInterface.name,
                         hostAddress = address,
+                        hostAddresses = allAddresses,
                         hardwareAddress = runCatching { networkInterface.hardwareAddress?.toMacAddressString() }
                             .getOrNull()?.takeUnless { it == "02:00:00:00:00:00" || it == "00:00:00:00:00:00" }
                             ?: HotspotInterfaceBssid.read(networkInterface.name),
-                        score = interfaceScore(networkInterface.name, address),
+                        score = interfaceScore(networkInterface.name, address) + if (isUp) 50 else 0,
                     )
                 }
             }
@@ -230,10 +234,16 @@ class ManualHotspotManager(
         networkInterface: NetworkInterface,
         primaryInterface: String?,
     ): Boolean = try {
-        networkInterface.name != primaryInterface &&
+        val name = networkInterface.name
+        // Some Unisoc head units (#1187/#1218) report isUp()=false on an active wlan/ap hotspot
+        // interface even though it holds the hotspot address. Allow known Wi-Fi/AP names with a
+        // lower score penalty when isUp() is false, while still preferring interfaces that are up.
+        val isKnownWifiApName = name.startsWith("ap") || name.contains("softap", ignoreCase = true) ||
+            name.startsWith("wlan") || name.startsWith("p2p")
+        name != primaryInterface &&
             !networkInterface.isLoopback &&
-            networkInterface.isUp &&
-            EXCLUDED_INTERFACE_PREFIXES.none { networkInterface.name.startsWith(it) }
+            (networkInterface.isUp || isKnownWifiApName) &&
+            EXCLUDED_INTERFACE_PREFIXES.none { name.startsWith(it) }
     } catch (_: SocketException) {
         false
     }
@@ -258,6 +268,21 @@ class ManualHotspotManager(
 
     private fun NetworkInterface.hotspotAddress(): InetAddress? =
         wirelessHostAddress(Collections.list(inetAddresses), index)
+
+    private fun NetworkInterface.hotspotAddresses(primary: InetAddress): List<InetAddress> {
+        val secondary = Collections.list(inetAddresses).mapNotNull { candidate ->
+            when {
+                candidate.isLoopbackAddress || candidate.isAnyLocalAddress || candidate.isMulticastAddress -> null
+                candidate == primary -> null
+                candidate is Inet4Address && candidate.isSiteLocalAddress -> candidate
+                candidate is Inet6Address && candidate.isLinkLocalAddress ->
+                    if (candidate.scopeId != 0 || index <= 0) candidate
+                    else runCatching { Inet6Address.getByAddress(null, candidate.address, index) }.getOrDefault(candidate)
+                else -> null
+            }
+        }
+        return (listOf(primary) + secondary).distinct()
+    }
 
     private fun frequencyFromConnectionInfo(): Int? {
         val connectionInfo = try {
@@ -428,6 +453,7 @@ class ManualHotspotManager(
     private class LocalHotspotInterface(
         val name: String,
         val hostAddress: InetAddress,
+        val hostAddresses: List<InetAddress>,
         val hardwareAddress: String?,
         val score: Int,
     )

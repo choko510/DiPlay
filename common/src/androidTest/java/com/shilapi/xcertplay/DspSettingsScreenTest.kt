@@ -321,7 +321,9 @@ class DspSettingsScreenTest {
                 Debug.getRuntimeStats()["art.gc.bytes-allocated"]?.toLongOrNull(),
             )
             val switchingStartedAt = System.nanoTime()
-            repeat(100) { index ->
+            val switchesPerTab = 20
+            val totalSwitches = tabs.size * switchesPerTab
+            repeat(totalSwitches) { index ->
                 val tab = tabs[(index + 1) % tabs.size]
                 visits[tab] = (visits[tab] ?: 0) + 1
                 val firstVisit = tab !in scrollPositions
@@ -377,8 +379,7 @@ class DspSettingsScreenTest {
                     )
                 }
             }
-            val expectedVisits = (0 until 100).groupingBy { tabs[(it + 1) % tabs.size] }.eachCount()
-            tabs.forEach { tab -> assertEquals(expectedVisits[tab], visits[tab]) }
+            tabs.forEach { tab -> assertEquals(switchesPerTab, visits[tab]) }
             assertEquals(macroBassImpact, studioSession.preview.macros.bassImpact)
             assertTrue(studioSession.isDirty)
             composeRule.onNodeWithText("Unsaved DSP Studio draft").assertExists()
@@ -389,7 +390,7 @@ class DspSettingsScreenTest {
             )
             val allocatedBytesDelta = allocatedBytesAfter - allocatedBytesBefore
             println(
-                "DSP_UI_TAB_SWITCH_METRICS switches=100 elapsed_ms=$switchingElapsedMs alloc_bytes_delta=$allocatedBytesDelta",
+                "DSP_UI_TAB_SWITCH_METRICS switches=$totalSwitches elapsed_ms=$switchingElapsedMs alloc_bytes_delta=$allocatedBytesDelta",
             )
             assertTrue(switchingElapsedMs > 0 && allocatedBytesDelta >= 0L)
         } finally {

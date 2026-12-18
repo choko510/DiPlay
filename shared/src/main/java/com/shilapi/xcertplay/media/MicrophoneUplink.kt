@@ -32,7 +32,7 @@ internal interface MicrophoneUplinkController : Closeable {
 internal fun microphoneZeroReadBackoffMs(consecutiveEmptyReads: Int): Long =
     consecutiveEmptyReads.coerceIn(1, 10) * 5L
 
-/** Ordered AudioSource candidates so head units that reject VOICE_RECOGNITION/VOICE_COMMUNICATION fall back cleanly (#371). */
+/** Ordered AudioSource candidates so Siri falls back from VOICE_RECOGNITION to MIC when rejected (#371). */
 internal fun microphoneAudioSources(audioType: String): List<Int> = when (audioType) {
     // Keep telephony strictly on VOICE_COMMUNICATION so echo cancellation is never silently bypassed.
     "telephony" -> listOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
@@ -132,7 +132,7 @@ internal class MicrophoneUplink(
             } ?: continue
             if (built.state != AudioRecord.STATE_INITIALIZED) {
                 Log.w(TAG, "microphone recorder failed to initialize source=$candidateSource")
-                built.release()
+                runCatching { built.release() }
                 continue
             }
             try {
@@ -355,11 +355,8 @@ internal class MicrophoneUplink(
         running.set(false)
         val currentRecorder = recorder
         recorder = null
-        try {
-            currentRecorder?.release()
-        } catch (_: Exception) {
-            // Best effort.
-        }
+        runCatching { currentRecorder?.stop() }
+        runCatching { currentRecorder?.release() }
         val currentSocket = socket
         socket = null
         try {

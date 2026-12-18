@@ -31,7 +31,6 @@ data class MicrophoneConfig(
         get() = samplesPerPacket * channels * 2
 
     companion object {
-        private const val OPUS_SAMPLES_PER_PACKET = 960
         private const val OPUS_CAPTURE_RATE = 48_000
         private const val OPUS_FRAME_MILLIS = 20
 

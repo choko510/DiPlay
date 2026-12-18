@@ -230,8 +230,15 @@ void dsp_dynamic_eq_reset(dsp_dynamic_eq *dynamic_eq) {
 
 static float target_mix(const dsp_dynamic_eq_band *band) {
     const float level_db = 20.0f * log10f(fmaxf(band->envelope, 1e-12f));
-    // Avoid boosting digital silence or sub-floor noise when no program material is present.
-    if (band->config.mode == DSP_DYNAMIC_EQ_BOOST && level_db < -75.0f) return 0.0f;
+    float boost_gate = 1.0f;
+    if (band->config.mode == DSP_DYNAMIC_EQ_BOOST) {
+        // Softly gate out digital silence and sub-floor noise across -80..-70 dBFS to avoid hard boundary chatter.
+        if (level_db <= -80.0f) return 0.0f;
+        if (level_db < -70.0f) {
+            const float t = (level_db + 80.0f) * 0.1f;
+            boost_gate = t * t * (3.0f - 2.0f * t);
+        }
+    }
     const float overshoot = band->config.mode == DSP_DYNAMIC_EQ_CUT
         ? level_db - (float)band->config.threshold_db
         : (float)band->config.threshold_db - level_db;
@@ -248,7 +255,7 @@ static float target_mix(const dsp_dynamic_eq_band *band) {
     const float static_gain = powf(10.0f, sign * (float)band->prepared_peak_gain_db / 20.0f);
     const float denominator = static_gain - 1.0f;
     if (!isfinite(desired_gain) || !isfinite(static_gain) || fabsf(denominator) <= 1e-12f) return 0.0f;
-    const float mix = (desired_gain - 1.0f) / denominator;
+    const float mix = ((desired_gain - 1.0f) / denominator) * boost_gate;
     return fminf(1.0f, fmaxf(0.0f, mix));
 }
 

@@ -322,4 +322,24 @@ class DspRuntimeConfigStoreTest {
         store.reportDiagnosticSummary(100L, 1L, "gen=1, phase=DEFERRED", DspRendererApplyPhase.DEFERRED)
         assertEquals("gen=1, phase=ACTIVE", store.diagnosticSummary())
     }
+
+    @Test
+    fun initialDiagnosticSummaryForOlderGenerationThanClaimSnapshotIsAccepted() {
+        val store = DspRuntimeConfigStore(DspRuntimeConfig.disabled())
+        store.update(DspRuntimeConfig(enabled = true))
+        store.update(DspRuntimeConfig(enabled = true, gainDb = -3.0))
+        assertEquals(2L, store.versionedSnapshot().generation)
+
+        // Renderer claims ownership after config generation has already advanced to 2,
+        // then publishes its initial active summary for generation 1.
+        store.claimRendererApplyStatusOwner(100L)
+        store.reportDiagnosticSummary(100L, 1L, "initial-gen1-active", DspRendererApplyPhase.ACTIVE)
+        assertEquals("initial-gen1-active", store.diagnosticSummary())
+
+        // Once generation 1 is recorded, older generations are rejected while newer generations advance.
+        store.reportDiagnosticSummary(100L, 0L, "stale-gen0", DspRendererApplyPhase.ACTIVE)
+        assertEquals("initial-gen1-active", store.diagnosticSummary())
+        store.reportDiagnosticSummary(100L, 2L, "gen2-active", DspRendererApplyPhase.ACTIVE)
+        assertEquals("gen2-active", store.diagnosticSummary())
+    }
 }

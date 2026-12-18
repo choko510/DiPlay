@@ -59,6 +59,9 @@ data class DspHarmonicConfig(
             } else {
                 1.0
             }
+            // Band-limited ADAA harmonic branches are DC-blocked and separated into non-overlapping
+            // high/low bands; use 0.5 when level-matching attenuates the dry path and a more
+            // conservative 0.75 weight when the dry path remains at unity gain.
             val harmonicWeight = if (levelMatchEnabled) 0.5 else 0.75
             return maxOf(0.0, 20.0 * log10(levelMatchGain + harmonicWeight * additiveAmount))
         }

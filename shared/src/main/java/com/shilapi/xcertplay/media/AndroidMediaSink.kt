@@ -3194,6 +3194,17 @@ internal class AudioRenderer(
             onPrepared = {},
             onPreparedResult = { update ->
                 runCatching { beforeDspUpdatePublishForTest?.invoke() }
+                val isFailedPrepare = update.config.enabled && update.pipeline == null && update.hotUpdate == null &&
+                    update.preampHotUpdate == null &&
+                    update.localPeqWarmUpdate == null &&
+                    update.preDeferredReason == null
+                // Compute diagnostic notes before acquiring dspUpdatePublicationLock so config.prepare()
+                // (and any IR sample copy) never contends with audio-thread lock acquisitions.
+                val candidateNotesPart = if (isFailedPrepare) {
+                    ""
+                } else {
+                    computeDiagnosticNotesPart(update.format, update.config)
+                }
                 var previousPipeline: DspPcmPipeline? = null
                 var discardPipeline: DspPcmPipeline? = null
                 var preparedStatus: DspRendererApplyStatus? = null
@@ -3207,11 +3218,7 @@ internal class AudioRenderer(
                     } else {
                         runCatching { afterDspUpdateOwnerCheckForTest?.invoke() }
                         if (update.generation == requestedDspGeneration) livePreparationPending = false
-                        if (update.config.enabled && update.pipeline == null && update.hotUpdate == null &&
-                            update.preampHotUpdate == null &&
-                            update.localPeqWarmUpdate == null &&
-                            update.preDeferredReason == null
-                        ) {
+                        if (isFailedPrepare) {
                             if (deferredDspGeneration == update.generation) deferredDspGeneration = null
                             previousPipeline = pendingDspUpdate.get()?.takeIf {
                                 it.update.generation <= update.generation
@@ -3225,7 +3232,6 @@ internal class AudioRenderer(
                             )
                         } else {
                             val warning = convolverApplyWarning(update.format, update.config)
-                            val candidateNotesPart = computeDiagnosticNotesPart(update.format, update.config)
                             val effectiveGraphConfig = if (update.hotUpdate != null || update.preampHotUpdate != null ||
                                 update.localPeqWarmUpdate != null || update.preDeferredReason != null
                             ) {

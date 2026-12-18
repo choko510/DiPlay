@@ -354,6 +354,7 @@ internal fun DspSettingsScreen(
     var bandTypeDialog by remember { mutableStateOf<Int?>(null) }
     var impulseResponseIds by remember(runtime) { mutableStateOf(runtime.availableImpulseResponseIds()) }
     var rendererApplyStatus by remember(runtime) { mutableStateOf(runtime.configProvider.rendererApplyStatus()) }
+    var diagnosticSummary by remember(runtime) { mutableStateOf(runtime.configProvider.diagnosticSummary()) }
     SideEffect {
         if (!studioOperationPending) {
             val candidate = studioSession.preview.copy(
@@ -390,6 +391,7 @@ internal fun DspSettingsScreen(
         if (isVisible) {
             while (true) {
                 rendererApplyStatus = runtime.configProvider.rendererApplyStatus()
+                diagnosticSummary = runtime.configProvider.diagnosticSummary()
                 volumeReading = runtime.studioVolumeReading()
                 playbackSampleRateHz = runtime.activePlaybackSampleRateHz()
                 delay(RENDERER_APPLY_STATUS_POLL_INTERVAL_MS)
@@ -1895,7 +1897,7 @@ internal fun DspSettingsScreen(
                     Text(rendererApplyStatusText(rendererApplyStatus))
                     Text(stringResource(R.string.dsp_renderer_apply_status_note))
                     rendererApplyWarningText(rendererApplyStatus)?.let { warning -> Text(warning) }
-                    runtime.configProvider.diagnosticSummary()?.takeIf(String::isNotBlank)?.let { summary ->
+                    diagnosticSummary?.takeIf(String::isNotBlank)?.let { summary ->
                         Text(
                             stringResource(R.string.dsp_renderer_diagnostic_summary, summary),
                             style = MaterialTheme.typography.bodySmall,

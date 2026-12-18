@@ -5113,6 +5113,81 @@ static void test_headroom_protects_alternating_ir_worst_case_transient(void) {
     dsp_engine_destroy(engine);
 }
 
+static void test_harmonic_recovers_from_nonfinite_samples_and_flushes_denormals(void) {
+    dsp_harmonic_config config = make_harmonic_config();
+    config.mode = 2;
+    config.taps = 17;
+    config.exciter_enabled = 1;
+    config.exciter_amount = 0.35;
+    config.exciter_cutoff_hz = 2000.0;
+    config.virtual_bass_enabled = 1;
+    config.virtual_bass_amount = 0.35;
+    config.virtual_bass_cutoff_hz = 120.0;
+    config.level_match_enabled = 1;
+
+    dsp_harmonic harmonic;
+    assert_true(dsp_harmonic_prepare(&harmonic, 48000, 2, &config), "harmonic recovery stage prepares");
+
+    for (int i = 0; i < 64; i++) {
+        float l = 0.25f * sinf(2.0f * 3.14159265358979323846f * 1000.0f * (float)i / 48000.0f);
+        float r = 0.25f * cosf(2.0f * 3.14159265358979323846f * 100.0f * (float)i / 48000.0f);
+        dsp_harmonic_process_frame(&harmonic, &l, &r, 2);
+        assert_true(isfinite(l) && isfinite(r), "harmonic warmup outputs remain finite");
+    }
+
+    // Feed NaN and +/-Inf samples directly and also poison input_envelope to verify full recovery.
+    float nan_l = NAN;
+    float inf_r = INFINITY;
+    dsp_harmonic_process_frame(&harmonic, &nan_l, &inf_r, 2);
+    assert_true(isfinite(nan_l) && isfinite(inf_r), "harmonic output stays finite on NaN/Inf input");
+
+    float ninf_l = -INFINITY;
+    float nan_r = NAN;
+    dsp_harmonic_process_frame(&harmonic, &ninf_l, &nan_r, 2);
+    assert_true(isfinite(ninf_l) && isfinite(nan_r), "harmonic output stays finite on -Inf/NaN input");
+
+    harmonic.branches[0][0].input_envelope = NAN;
+    harmonic.branches[0][1].input_envelope = INFINITY;
+    harmonic.branches[1][0].input_envelope = -INFINITY;
+    harmonic.branches[1][1].input_envelope = NAN;
+
+    float max_recovered_abs = 0.0f;
+    for (int i = 0; i < 256; i++) {
+        float l = 0.3f * sinf(2.0f * 3.14159265358979323846f * 3000.0f * (float)i / 48000.0f);
+        float r = 0.3f * sinf(2.0f * 3.14159265358979323846f * 80.0f * (float)i / 48000.0f);
+        dsp_harmonic_process_frame(&harmonic, &l, &r, 2);
+        assert_true(isfinite(l) && isfinite(r), "harmonic recovers cleanly to finite output after non-finite state");
+        if (fabsf(l) > max_recovered_abs) max_recovered_abs = fabsf(l);
+        if (fabsf(r) > max_recovered_abs) max_recovered_abs = fabsf(r);
+    }
+    assert_true(max_recovered_abs > 0.1f, "harmonic resumes producing audio after non-finite recovery");
+    for (int ch = 0; ch < 2; ch++) {
+        for (int b = 0; b < 2; b++) {
+            assert_true(isfinite(harmonic.branches[ch][b].input_envelope),
+                "harmonic branch input_envelope recovers to finite value");
+        }
+    }
+
+    // Feed silence and sub-threshold envelope values, then verify denormal flush zeros every branch envelope.
+    for (int i = 0; i < 64; i++) {
+        float l = 0.0f;
+        float r = 0.0f;
+        dsp_harmonic_process_frame(&harmonic, &l, &r, 2);
+    }
+    for (int ch = 0; ch < 2; ch++) {
+        for (int b = 0; b < 2; b++) {
+            harmonic.branches[ch][b].input_envelope = 1.0e-30f;
+        }
+    }
+    dsp_harmonic_flush_denormals(&harmonic);
+    for (int ch = 0; ch < 2; ch++) {
+        for (int b = 0; b < 2; b++) {
+            assert_near(harmonic.branches[ch][b].input_envelope, 0.0, 0.0,
+                "dsp_harmonic_flush_denormals zeroes sub-threshold branch input_envelope");
+        }
+    }
+}
+
 static void test_headroom_protects_full_scale_high_plus_quiet_bass_dynamic_boost(void) {
     const dsp_macro_config macro = {0, 0.0, 0.0, 0.0, 1.0};
     const dsp_smart_loudness_config loudness = {0, 0.0, 0.0};
@@ -5212,6 +5287,7 @@ int main(void) {
     test_dynamic_eq_boost_silences_below_noise_floor();
     test_multiband_close_crossovers_maintain_flat_response();
     test_harmonic_adaptive_drive_boosts_low_level_harmonics();
+    test_harmonic_recovers_from_nonfinite_samples_and_flushes_denormals();
     test_headroom_protects_antiphase_stereo_width_peak();
     test_headroom_protects_alternating_ir_worst_case_transient();
     test_headroom_protects_full_scale_high_plus_quiet_bass_dynamic_boost();

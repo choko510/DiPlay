@@ -114,7 +114,7 @@ internal class DspRuntimeConfigStore(initialConfig: DspRuntimeConfig = DspRuntim
             val claimed = RendererApplyState(
                 ownerToken = ownerToken,
                 status = requested,
-                diagnosticSummaryGeneration = snapshot.generation,
+                diagnosticSummaryGeneration = Long.MIN_VALUE,
                 diagnosticSummaryPhase = null,
                 diagnosticSummary = null,
             )

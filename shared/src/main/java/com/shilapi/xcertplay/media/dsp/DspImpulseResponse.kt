@@ -11,8 +11,10 @@ class DspImpulseResponse(
 ) {
     private val sampleData: FloatArray
     private val maximumChannelAbsoluteSum: Double
-    private val maximumChannelSpectralGain: Double
     val frameCount: Int
+    private val maximumChannelSpectralGain: Double by lazy {
+        computeMaxChannelSpectralGain(sampleData, channels, frameCount)
+    }
 
     fun sampleAt(frame: Int, channel: Int): Float {
         require(frame in 0 until frameCount && channel in 0 until channels)
@@ -37,7 +39,6 @@ class DspImpulseResponse(
         }
         frameCount = frames
         maximumChannelAbsoluteSum = channelAbsoluteSums.maxOrNull() ?: 0.0
-        maximumChannelSpectralGain = computeMaxChannelSpectralGain(samples, channels, frames)
         sampleData = samples.copyOf()
     }
 

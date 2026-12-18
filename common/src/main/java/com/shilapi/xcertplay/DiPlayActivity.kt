@@ -877,14 +877,39 @@ class DiPlayActivity : ComponentActivity() {
             )
 
     private fun carHotspotOffDialog(autoRequest: Boolean = false, autoGeneration: Long? = null) {
+        val pendingGeneration = if (autoRequest) autoGeneration else null
+        if (pendingGeneration != null &&
+            (!autoConnect.isRequestActive(pendingGeneration) || !autoConnect.postponeForUser(pendingGeneration))
+        ) {
+            Log.i(TAG, "AUTO_CONNECT decision=SKIP reason=REQUEST_SUPERSEDED")
+            return
+        }
+        var handled = false
+        val cancelPending = {
+            if (!handled) {
+                handled = true
+                pendingGeneration?.let { autoConnect.onUserSelectionCancelled(it) }
+            }
+        }
         AlertDialog.Builder(this).setTitle(getString(R.string.ui_car_hotspot_off_title))
             .setMessage(getString(R.string.ui_car_hotspot_off_message, AirPlayPersistence.loadManualHotspotSsid(this)))
-            .setPositiveButton(getString(R.string.ui_open_car_settings)) { _, _ -> openCarWifiSettings() }
-            .setNeutralButton(getString(R.string.ui_connect)) { _, _ ->
-                com.shilapi.xcertplay.network.CarHotspotStatusOverride.ignoreOffReport(this)
-                connectWithAuto(true, autoRequest, autoGeneration)
+            .setPositiveButton(getString(R.string.ui_open_car_settings)) { _, _ ->
+                cancelPending()
+                openCarWifiSettings()
             }
-            .setNegativeButton(getString(R.string.ui_cancel), null).show()
+            .setNeutralButton(getString(R.string.ui_connect)) { _, _ ->
+                handled = true
+                com.shilapi.xcertplay.network.CarHotspotStatusOverride.ignoreOffReport(this)
+                if (pendingGeneration != null && !autoConnect.onUserSelection(pendingGeneration)) {
+                    Log.i(TAG, "AUTO_CONNECT decision=SKIP reason=REQUEST_SUPERSEDED")
+                } else {
+                    connectWithAuto(true, autoRequest, pendingGeneration)
+                }
+            }
+            .setNegativeButton(getString(R.string.ui_cancel)) { _, _ -> cancelPending() }
+            .setOnCancelListener { cancelPending() }
+            .setOnDismissListener { cancelPending() }
+            .show()
     }
 
     // BYD maps the AOSP tether action to its own hotspot screen; other firmware falls back to Wi-Fi settings.

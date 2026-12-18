@@ -498,15 +498,25 @@ class AutoConnectCoordinatorTest {
     }
 
     @Test
-    fun dispatchedHostLaunchIsNotDuplicatedAfterTheStaleWindow() {
+    fun dispatchedHostLaunchDeduplicatesWithinStaleWindowAndRecoversAfterStaleTimeout() {
         val start = coordinator.request(request(), conditions()) as AutoConnectOutcome.Start
         coordinator.onHostLaunchDispatched(start.generation)
-        now += 60_000L
 
-        val duplicate = coordinator.request(request(), conditions())
-
-        assertEquals(AutoConnectSkipReason.REQUEST_IN_FLIGHT, (duplicate as AutoConnectOutcome.Skip).reason)
+        now += 9_999L
+        val inFlight = coordinator.request(request(), conditions())
+        assertEquals(AutoConnectSkipReason.REQUEST_IN_FLIGHT, (inFlight as AutoConnectOutcome.Skip).reason)
         assertEquals(1, events.count { it.contains("decision=START") })
+
+        now += 1L
+        val recovered = coordinator.request(request(), conditions())
+        assertTrue("silently dropped host launch stayed stuck past staleRequestMillis", recovered is AutoConnectOutcome.Start)
+        assertEquals(start.generation + 1, (recovered as AutoConnectOutcome.Start).generation)
+        assertTrue(events.any { it.contains("event=STALE_REQUEST_DROPPED") })
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun emptyRetryDelaysAreRejected() {
+        AutoConnectCoordinator(retryDelaysMillis = longArrayOf())
     }
 
     @Test

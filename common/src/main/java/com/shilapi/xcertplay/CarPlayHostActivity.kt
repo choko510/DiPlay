@@ -1370,10 +1370,16 @@ class CarPlayHostActivity : ComponentActivity() {
             return
         }
         if (action == CarPlayHostActions.OPEN_CARPLAY) {
-            if (CarPlayBackgroundSession.isStopping() ||
-                (request.manualNotification && !CarPlayBackgroundSession.hasSession())
+            if (CarPlayBackgroundSession.isStopping()) {
+                Log.i(TAG, "event=OPEN_INTENT_REJECTED reason=stopping")
+                return
+            }
+            if (request.manualNotification &&
+                (!CarPlayBackgroundSession.hasSession() ||
+                    (!CarPlayBackgroundSession.isOwner(this) &&
+                        !adoptBackgroundSession(allowTransportHandoff = false)))
             ) {
-                Log.i(TAG, "event=OPEN_INTENT_REJECTED reason=stopping_or_no_session")
+                Log.i(TAG, "event=OPEN_INTENT_REJECTED reason=no_owned_session source=notification")
                 return
             }
             val autoGeneration = request.autoConnectGeneration
@@ -4958,7 +4964,9 @@ class CarPlayHostActivity : ComponentActivity() {
                         this@CarPlayHostActivity,
                         autoConnectGeneration,
                         autoDisplayGeneration,
-                    )
+                    )?.let { newDisplayGeneration ->
+                        autoDisplayGeneration = newDisplayGeneration
+                    }
                     val recoveredRetry = if (CarPlayBackgroundSession.isOwner(this)) {
                         reconnectAfterLossGate.recovered(
                             restartGeneration = controllerGeneration,

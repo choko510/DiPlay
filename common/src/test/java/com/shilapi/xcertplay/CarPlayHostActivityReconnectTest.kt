@@ -1179,6 +1179,50 @@ class CarPlayHostActivityReconnectTest {
         }
     }
 
+    @Test
+    fun notificationOpenOnNewIntentRequiresOwnedOrAdoptableBackgroundSession() {
+        val bootstrapReady = field(DiPlayBootstrap, "ready")
+        val wasBootstrapReady = bootstrapReady.getBoolean(DiPlayBootstrap)
+        bootstrapReady.setBoolean(DiPlayBootstrap, true)
+        val previousOwner = field(CarPlayBackgroundSession, "owner").get(CarPlayBackgroundSession)
+        val activity = Robolectric.buildActivity(CarPlayHostActivity::class.java).create().get()
+        val otherOwner = Robolectric.buildActivity(CarPlayHostActivity::class.java).create().get()
+        try {
+            DiPlayPreferences.saveAutoConnect(activity, true)
+            setFakeSession(otherOwner)
+            AutoDisplayDispatcher.showExistingSession(otherOwner, "current")
+            val activeDisplayGen = requireNotNull(AutoDisplayDispatcher.generationForTests())
+            field(activity, "autoConnectGeneration").set(activity, 55L)
+            field(activity, "autoDisplayGeneration").set(activity, activeDisplayGen)
+
+            // Non-owner host with no adoptable snapshot must reject notification OPEN_CARPLAY early.
+            dispatchOnNewIntent(
+                activity,
+                CarPlayHostActions.createNotificationOpenIntent(activity),
+            )
+            assertEquals(55L, field(activity, "autoConnectGeneration").get(activity))
+            assertEquals(activeDisplayGen, field(activity, "autoDisplayGeneration").get(activity))
+            assertEquals(activeDisplayGen, AutoDisplayDispatcher.generationForTests())
+
+            // When this host owns the session, notification OPEN_CARPLAY proceeds normally.
+            setFakeSession(activity)
+            dispatchOnNewIntent(
+                activity,
+                CarPlayHostActions.createNotificationOpenIntent(activity),
+            )
+            assertNull(field(activity, "autoDisplayGeneration").get(activity))
+        } finally {
+            AutoDisplayDispatcher.resetForTests()
+            AutoConnectCoordinator.shared.resetForTests()
+            CarPlayBackgroundSession.clear()
+            DiPlayPreferences.saveAutoConnect(activity, false)
+            field(CarPlayBackgroundSession, "owner").set(CarPlayBackgroundSession, previousOwner)
+            bootstrapReady.setBoolean(DiPlayBootstrap, wasBootstrapReady)
+            otherOwner.finish()
+            activity.finish()
+        }
+    }
+
     private fun setFakeSession(owner: Any) {
         field(CarPlayBackgroundSession, "stopAction").set(
             CarPlayBackgroundSession,

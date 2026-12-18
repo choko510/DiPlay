@@ -790,6 +790,77 @@ class DiPlayActivityAutoConnectTest {
         }
     }
 
+    @Test
+    fun carHotspotOffDialogPostponesAutoConnectAndCancelsOnDismiss() {
+        DiPlayPreferences.saveAutoConnect(app, false)
+        AirPlayPersistence.saveWirelessEnabled(app, true)
+        val controller = Robolectric.buildActivity(DiPlayActivity::class.java).setup()
+        val start = AutoConnectCoordinator.shared.request(
+            AutoConnectRequest("hotspot-cancel", AutoConnectSource.APP_LAUNCH, AutoConnectTransport.WIRELESS),
+            AutoConnectConditions(
+                enabled = true,
+                setupReady = true,
+                session = AutoConnectSessionState.NONE,
+            ),
+        ) as AutoConnectOutcome.Start
+
+        controller.get().javaClass.getDeclaredMethod(
+            "carHotspotOffDialog",
+            Boolean::class.javaPrimitiveType,
+            Long::class.javaObjectType,
+        ).apply {
+            isAccessible = true
+            invoke(controller.get(), true, start.generation)
+        }
+        assertEquals(AutoConnectState.WAITING_FOR_USER, AutoConnectCoordinator.shared.currentState())
+
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertNotNull(dialog)
+        dialog.dismiss()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(AutoConnectState.IDLE, AutoConnectCoordinator.shared.currentState())
+        assertTrue(AutoConnectCoordinator.shared.isCancelled("hotspot-cancel"))
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun carHotspotOffDialogResumesAutoConnectWhenUserChoosesConnect() {
+        DiPlayPreferences.saveAutoConnect(app, false)
+        AirPlayPersistence.saveWirelessEnabled(app, true)
+        DiPlayPreferences.savePhone(app, "AA:BB:CC:DD:EE:09", "iPhone")
+        val controller = Robolectric.buildActivity(DiPlayActivity::class.java).setup()
+        val start = AutoConnectCoordinator.shared.request(
+            AutoConnectRequest("hotspot-connect", AutoConnectSource.APP_LAUNCH, AutoConnectTransport.WIRELESS),
+            AutoConnectConditions(
+                enabled = true,
+                setupReady = true,
+                session = AutoConnectSessionState.NONE,
+            ),
+        ) as AutoConnectOutcome.Start
+
+        controller.get().javaClass.getDeclaredMethod(
+            "carHotspotOffDialog",
+            Boolean::class.javaPrimitiveType,
+            Long::class.javaObjectType,
+        ).apply {
+            isAccessible = true
+            invoke(controller.get(), true, start.generation)
+        }
+        assertEquals(AutoConnectState.WAITING_FOR_USER, AutoConnectCoordinator.shared.currentState())
+
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertNotNull(dialog)
+        dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val started = shadowOf(app).nextStartedActivity
+        assertNotNull("choosing Connect in hotspot dialog did not launch CarPlayHostActivity", started)
+        assertEquals(CarPlayHostActivity::class.java.name, started.component?.className)
+        assertFalse(AutoConnectCoordinator.shared.isCancelled("hotspot-connect"))
+        controller.pause().stop().destroy()
+    }
+
     private fun setPrivateField(target: Any, name: String, value: Any?) {
         target.javaClass.getDeclaredField(name).apply {
             isAccessible = true

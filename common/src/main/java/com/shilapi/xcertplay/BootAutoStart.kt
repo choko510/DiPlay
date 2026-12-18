@@ -13,6 +13,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.shilapi.xcertplay.host.R
+import com.shilapi.xcertplay.shared.AppLanguage
 
 internal object BootAutoStart {
     const val EXTRA_AUTO_START_ON_BOOT = "com.shilapi.xcertplay.extra.AUTO_START_ON_BOOT"
@@ -76,12 +77,13 @@ internal object BootLaunchNotification {
             PackageManager.PERMISSION_GRANTED
         ) return false
 
+        val localized = AppLanguage.localizedContext(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
             manager.createNotificationChannel(
                 NotificationChannel(
                     CHANNEL_ID,
-                    context.getString(R.string.ui_boot_auto_start_notification_channel),
+                    localized.getString(R.string.ui_boot_auto_start_notification_channel),
                     NotificationManager.IMPORTANCE_LOW,
                 ),
             )
@@ -100,8 +102,8 @@ internal object BootLaunchNotification {
                 NOTIFICATION_ID,
                 NotificationCompat.Builder(context, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_carplay)
-                    .setContentTitle(context.getString(R.string.ui_boot_auto_start_notification_title))
-                    .setContentText(context.getString(R.string.ui_boot_auto_start_notification_body))
+                    .setContentTitle(localized.getString(R.string.ui_boot_auto_start_notification_title))
+                    .setContentText(localized.getString(R.string.ui_boot_auto_start_notification_body))
                     .setContentIntent(pendingIntent)
                     .setAutoCancel(true)
                     .setPriority(NotificationCompat.PRIORITY_LOW)

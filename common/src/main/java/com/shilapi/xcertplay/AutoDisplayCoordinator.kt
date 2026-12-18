@@ -99,6 +99,7 @@ internal sealed interface AutoDisplayDecision {
         override val generation: Long,
         val reason: AutoDisplaySkipReason,
         val failed: Boolean,
+        val source: AutoDisplaySource,
     ) : AutoDisplayDecision
 }
 
@@ -124,6 +125,10 @@ internal class AutoDisplayCoordinator(
     private val retryDelaysMillis: LongArray = DEFAULT_RETRY_DELAYS_MILLIS,
     private val stabilizationMillis: Long = DEFAULT_STABILIZATION_MILLIS,
 ) {
+    init {
+        require(retryDelaysMillis.isNotEmpty()) { "retryDelaysMillis must not be empty" }
+    }
+
     private data class Active(
         val request: AutoDisplayRequest,
         val generation: Long,
@@ -332,9 +337,7 @@ internal class AutoDisplayCoordinator(
             return AutoDisplayDecision.Ignored(current.generation, AutoDisplaySkipReason.STALE_GENERATION)
         }
         log("event=HOST_DESTROYED display_gen=${current.generation} state=${state.label}")
-        val decision = fail(current, AutoDisplaySkipReason.HOST_UNAVAILABLE)
-        clearActive()
-        return decision
+        return fail(current, AutoDisplaySkipReason.HOST_UNAVAILABLE)
     }
 
     @Synchronized
@@ -485,17 +488,20 @@ internal class AutoDisplayCoordinator(
     }
 
     private fun fail(current: Active, reason: AutoDisplaySkipReason): AutoDisplayDecision {
+        val source = current.request.source
         if (state == AutoDisplayState.FAILED) {
-            return AutoDisplayDecision.Stopped(current.generation, reason, failed = true)
+            clearActive()
+            return AutoDisplayDecision.Stopped(current.generation, reason, failed = true, source = source)
         }
         state = AutoDisplayState.FAILED
         lastResult = reason.label
         log(
-            "event=FAILED reason=${reason.label} source=${current.request.source.label} " +
+            "event=FAILED reason=${reason.label} source=${source.label} " +
                 "display_gen=${current.generation} attempts=${current.attempts}/$maxAttempts " +
                 "elapsed_ms=${clock() - current.startedAtMillis}",
         )
-        return AutoDisplayDecision.Stopped(current.generation, reason, failed = true)
+        clearActive()
+        return AutoDisplayDecision.Stopped(current.generation, reason, failed = true, source = source)
     }
 
     private fun suppress(reason: AutoDisplaySkipReason) {
@@ -518,9 +524,7 @@ internal class AutoDisplayCoordinator(
 
     private fun expired(current: Active, now: Long): AutoDisplayDecision? {
         if (now < deadlineAtMillis) return null
-        val decision = fail(current, AutoDisplaySkipReason.EXPIRED)
-        clearActive()
-        return decision
+        return fail(current, AutoDisplaySkipReason.EXPIRED)
     }
 
     private fun isSameRequest(current: AutoDisplayRequest, next: AutoDisplayRequest): Boolean =
@@ -549,10 +553,12 @@ internal class AutoDisplayCoordinator(
 /** Android-facing scheduler and lifecycle glue for [AutoDisplayCoordinator]. */
 internal object AutoDisplayDispatcher {
     private val handler = Handler(Looper.getMainLooper())
+    @Volatile
     private var coordinator = AutoDisplayCoordinator()
     private var appContext: Context? = null
     private var retryRunnable: Runnable? = null
     private var hostDisplayOwner: WeakReference<Activity>? = null
+    private var hostOwnerGeneration: Long? = null
     private var hostResumed = false
     private var hostFocused = false
     private var hostForegroundGeneration: Long? = null
@@ -626,28 +632,28 @@ internal object AutoDisplayDispatcher {
         return true
     }
 
-    fun onSessionActive(activity: Activity, autoGeneration: Long?, hostDisplayGeneration: Long?) {
+    fun onSessionActive(activity: Activity, autoGeneration: Long?, hostDisplayGeneration: Long?): Long? {
         attach(activity)
-        if (autoGeneration == null) return
+        if (autoGeneration == null) return null
         if (lastSessionDisplayAutoGeneration == autoGeneration) {
             AutoDisplayLog.event(
                 "event=SESSION_DISPLAY_ALREADY_CONSUMED auto_gen=$autoGeneration",
             )
-            return
+            return null
         }
         if (!enabled(activity)) {
             lastSessionDisplayAutoGeneration = autoGeneration
             AutoDisplayLog.event(
                 "event=REQUEST_SKIPPED reason=disabled source=session auto_gen=$autoGeneration",
             )
-            return
+            return null
         }
         if (coordinator.isSuppressed()) {
             lastSessionDisplayAutoGeneration = autoGeneration
             AutoDisplayLog.event(
                 "event=REQUEST_SKIPPED reason=suppressed source=session auto_gen=$autoGeneration",
             )
-            return
+            return null
         }
         if (coordinator.hasActiveRequest()) {
             lastSessionDisplayAutoGeneration = autoGeneration
@@ -655,34 +661,42 @@ internal object AutoDisplayDispatcher {
                 "event=SESSION_ACTIVE_TRACKED source=session auto_gen=$autoGeneration " +
                     "display_gen=${coordinator.currentGeneration() ?: -1}",
             )
-            return
+            return null
         }
         if (!CarPlayBackgroundSession.isOwner(activity)) {
             AutoDisplayLog.event(
                 "event=SESSION_ACTIVE_REJECTED reason=not_owner auto_gen=$autoGeneration",
             )
-            return
+            return null
         }
         lastSessionDisplayAutoGeneration = autoGeneration
-        if (hostDisplayGeneration == null) adoptHostOwner(activity)
+        val hostForeground = activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed
         AutoDisplayLog.event(
             "event=SESSION_ACTIVE source=session auto_gen=$autoGeneration " +
-                "host_display_gen=${hostDisplayGeneration ?: -1} host_foreground=${isCurrentHostForeground()}",
+                "host_display_gen=${hostDisplayGeneration ?: -1} host_foreground=$hostForeground",
         )
         val decision = coordinator.begin(
             AutoDisplayRequest("session-$autoGeneration", AutoDisplaySource.SESSION, autoGeneration),
             enabled = true,
-            hostForeground = isCurrentHostForeground(),
+            hostForeground = hostForeground,
             launchNow = true,
         )
         logDecision(decision)
-        if (decision is AutoDisplayDecision.Dispatch ||
-            decision is AutoDisplayDecision.Foreground ||
-            decision is AutoDisplayDecision.Scheduled
-        ) {
-            adoptHostOwner(activity)
+        val issuedGeneration = when (decision) {
+            is AutoDisplayDecision.Dispatch,
+            is AutoDisplayDecision.Foreground,
+            is AutoDisplayDecision.Scheduled,
+            -> {
+                adoptHostOwner(activity, decision.generation)
+                hostResumed = hostForeground
+                hostFocused = hostForeground
+                hostForegroundGeneration = if (hostForeground) decision.generation else null
+                decision.generation
+            }
+            else -> null
         }
         handle(decision)
+        return issuedGeneration
     }
 
     fun onDisplaySuperseded() {
@@ -782,18 +796,17 @@ internal object AutoDisplayDispatcher {
             return
         }
         val activeGeneration = coordinator.currentGeneration()
-        if (generation != null && generation != activeGeneration) {
+        if (generation == null || generation != activeGeneration) {
             AutoDisplayLog.event(
                 "event=STALE_IGNORED event_name=HOST_DESTROYED expected=${activeGeneration ?: -1} " +
-                    "actual=$generation",
+                    "actual=${generation ?: -1}",
             )
             return
         }
         releaseHostOwner()
         cancelRetry()
-        val source = coordinator.currentSource()
         val decision = coordinator.onHostDestroyed(generation)
-        if (decision is AutoDisplayDecision.Stopped && source != null && source.isBackgroundOrigin()) {
+        if (decision is AutoDisplayDecision.Stopped && decision.failed && decision.source.isBackgroundOrigin()) {
             showFallbackNotification(activity, decision.reason.label)
         }
         logDecision(decision)
@@ -825,11 +838,6 @@ internal object AutoDisplayDispatcher {
             AutoDisplayLog.event("event=HOST_DISPLAY_REJECTED reason=not_owner display_gen=$generation")
             return false
         }
-        val currentOwner = hostDisplayOwner?.get()
-        if (!requireExistingSession && currentOwner != null && currentOwner !== activity) {
-            AutoDisplayLog.event("event=HOST_DISPLAY_REJECTED reason=other_host display_gen=$generation")
-            return false
-        }
         if (!isDisplayGenerationCurrent(generation)) {
             AutoDisplayLog.event(
                 "event=STALE_IGNORED event_name=HOST_DISPLAY_INTENT expected=${coordinator.currentGeneration() ?: -1} " +
@@ -837,7 +845,18 @@ internal object AutoDisplayDispatcher {
             )
             return false
         }
-        adoptHostOwner(activity)
+        val currentOwner = hostDisplayOwner?.get()
+        val ownerStillActiveForGeneration = currentOwner != null &&
+            currentOwner !== activity &&
+            !currentOwner.isFinishing &&
+            !currentOwner.isDestroyed &&
+            hostOwnerGeneration == generation &&
+            !CarPlayBackgroundSession.isOwner(activity)
+        if (!requireExistingSession && ownerStillActiveForGeneration) {
+            AutoDisplayLog.event("event=HOST_DISPLAY_REJECTED reason=other_host display_gen=$generation")
+            return false
+        }
+        adoptHostOwner(activity, generation)
         hostForegroundGeneration = generation
         val focused = activity.hasWindowFocus()
         hostResumed = focused
@@ -990,6 +1009,7 @@ internal object AutoDisplayDispatcher {
         hostFocused = false
         hostForegroundGeneration = null
         hostDisplayOwner = null
+        hostOwnerGeneration = null
         lastSessionDisplayAutoGeneration = null
         confirmedDisplayGeneration = null
     }
@@ -1047,8 +1067,7 @@ internal object AutoDisplayDispatcher {
             is AutoDisplayDecision.VideoConfirmed -> Unit
             is AutoDisplayDecision.Stopped -> {
                 cancelRetry()
-                val source = coordinator.currentSource()
-                if (context != null && decision.failed && source != null && source.isBackgroundOrigin()) {
+                if (context != null && decision.failed && decision.source.isBackgroundOrigin()) {
                     showFallbackNotification(context, decision.reason.label)
                 }
             }
@@ -1112,12 +1131,14 @@ internal object AutoDisplayDispatcher {
     private fun isHostOwner(activity: Activity): Boolean =
         hostDisplayOwner?.get() === activity
 
-    private fun adoptHostOwner(activity: Activity) {
+    private fun adoptHostOwner(activity: Activity, generation: Long? = coordinator.currentGeneration()) {
         hostDisplayOwner = WeakReference(activity)
+        hostOwnerGeneration = generation
     }
 
     private fun releaseHostOwner() {
         hostDisplayOwner = null
+        hostOwnerGeneration = null
         hostResumed = false
         hostFocused = false
         hostForegroundGeneration = null

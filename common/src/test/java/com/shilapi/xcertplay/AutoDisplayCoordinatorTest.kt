@@ -355,6 +355,47 @@ class AutoDisplayCoordinatorTest {
         assertEquals(AutoDisplayState.IDLE, coordinator.currentState())
     }
 
+    @Test
+    fun failConsistentlyClearsActiveAndPreservesSourceInStoppedDecision() {
+        val gen1 = (begin(key = "launch-fail") as AutoDisplayDecision.Dispatch).generation
+        val launchFailed = coordinator.onLaunchFailed() as AutoDisplayDecision.Stopped
+        assertEquals(gen1, launchFailed.generation)
+        assertEquals(AutoDisplaySource.AUTO_CONNECT, launchFailed.source)
+        assertEquals(AutoDisplaySkipReason.LAUNCH_FAILED, launchFailed.reason)
+        assertTrue(launchFailed.failed)
+        assertEquals(null, coordinator.currentGeneration())
+        assertEquals(null, coordinator.currentSource())
+        assertFalse(coordinator.hasActiveRequest())
+
+        coordinator = newCoordinator(stabilizationMillis = 20_000L)
+        val bootReq = AutoDisplayRequest("boot-expire", AutoDisplaySource.BOOT, 9L)
+        val gen2 = (coordinator.begin(bootReq, enabled = true, hostForeground = false, launchNow = true) as AutoDisplayDecision.Dispatch).generation
+        now += 20_000L
+        val expiredViaForeground = coordinator.onHostForeground(gen2) as AutoDisplayDecision.Stopped
+        assertEquals(AutoDisplaySource.BOOT, expiredViaForeground.source)
+        assertEquals(AutoDisplaySkipReason.EXPIRED, expiredViaForeground.reason)
+        assertEquals(null, coordinator.currentGeneration())
+        assertEquals(null, coordinator.currentSource())
+
+        coordinator = newCoordinator(stabilizationMillis = 60_000L)
+        begin(key = "exhaust")
+        repeat(4) { index ->
+            now += longArrayOf(1_000L, 2_000L, 4_000L, 8_000L)[index]
+            assertTrue(coordinator.retryDue(false) is AutoDisplayDecision.Dispatch)
+        }
+        now += 1_000L
+        val exhausted = coordinator.retryDue(false) as AutoDisplayDecision.Stopped
+        assertEquals(AutoDisplaySource.AUTO_CONNECT, exhausted.source)
+        assertEquals(AutoDisplaySkipReason.ATTEMPTS_EXHAUSTED, exhausted.reason)
+        assertEquals(null, coordinator.currentGeneration())
+        assertEquals(null, coordinator.currentSource())
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun emptyRetryDelaysAreRejected() {
+        AutoDisplayCoordinator(retryDelaysMillis = longArrayOf())
+    }
+
     private fun newCoordinator(stabilizationMillis: Long = 20_000L) = AutoDisplayCoordinator(
         clock = { now },
         logger = {},

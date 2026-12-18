@@ -125,6 +125,10 @@ internal class AutoConnectCoordinator(
     private val retryDelaysMillis: LongArray = DEFAULT_RETRY_DELAYS_MILLIS,
     private val staleRequestMillis: Long = DEFAULT_STALE_REQUEST_MILLIS,
 ) {
+    init {
+        require(retryDelaysMillis.isNotEmpty()) { "retryDelaysMillis must not be empty" }
+    }
+
     private data class ActiveRequest(
         val request: AutoConnectRequest,
         val startedAtMillis: Long,
@@ -456,8 +460,6 @@ internal class AutoConnectCoordinator(
                         return skip(request, AutoConnectSkipReason.WAITING_FOR_PERMISSION)
                     AutoConnectState.WAITING_FOR_USER ->
                         return skip(request, AutoConnectSkipReason.WAITING_FOR_USER)
-                    AutoConnectState.STARTING if hostLaunchDispatched ->
-                        return skip(request, AutoConnectSkipReason.REQUEST_IN_FLIGHT)
                     else -> {
                         if (nowMillis - current.startedAtMillis < staleRequestMillis) {
                             return skip(request, AutoConnectSkipReason.REQUEST_IN_FLIGHT)
@@ -465,6 +467,7 @@ internal class AutoConnectCoordinator(
                         log("event=STALE_REQUEST_DROPPED ageMs=${nowMillis - current.startedAtMillis}")
                         active = null
                         attempts = 0
+                        hostLaunchDispatched = false
                     }
                 }
             } else {
@@ -483,6 +486,7 @@ internal class AutoConnectCoordinator(
                 log("event=STALE_REQUEST_DROPPED ageMs=${nowMillis - current.startedAtMillis}")
                 active = null
                 attempts = 0
+                hostLaunchDispatched = false
             }
         }
 

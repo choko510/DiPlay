@@ -368,6 +368,115 @@ class AutoDisplayDispatcherTest {
         assertNull("a notification revived a stopped session", shadowOf(app).nextStartedActivity)
     }
 
+    private class FocusedTestActivity : Activity() {
+        override fun hasWindowFocus(): Boolean = true
+    }
+
+    @Test
+    fun expiredForegroundCallbackStillPostsFallbackNotificationForBackgroundSource() {
+        val host = Robolectric.buildActivity(Activity::class.java).create().get()
+        setFakeSession(host)
+        val generation = AutoDisplayDispatcher.prepareAutoConnectLaunch(app, "launch", 11L)
+        assertNotNull(generation)
+        assertTrue(AutoDisplayDispatcher.onHostDisplayRequested(host, generation, requireExistingSession = false))
+
+        // Advance the clock past the 20s deadline without running the scheduled retry runnable,
+        // then confirm that coordinator.onHostForeground() -> expired() -> fail() still posts fallback.
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(21, TimeUnit.SECONDS)
+        val coordinatorField = AutoDisplayDispatcher::class.java.getDeclaredField("coordinator").apply {
+            isAccessible = true
+        }
+        val coordinator = coordinatorField.get(AutoDisplayDispatcher) as AutoDisplayCoordinator
+        val handleMethod = AutoDisplayDispatcher::class.java.getDeclaredMethod(
+            "handle",
+            AutoDisplayDecision::class.java,
+        ).apply { isAccessible = true }
+        val expiredDecision = coordinator.onHostForeground(generation)
+        assertTrue(expiredDecision is AutoDisplayDecision.Stopped)
+        assertEquals(AutoDisplaySource.AUTO_CONNECT, (expiredDecision as AutoDisplayDecision.Stopped).source)
+        assertNull(coordinator.currentSource())
+        handleMethod.invoke(AutoDisplayDispatcher, expiredDecision)
+
+        val manager = app.getSystemService(NotificationManager::class.java)
+        assertNotNull(
+            "expired background display did not post fallback notification",
+            shadowOf(manager).getNotification(1454),
+        )
+        assertNull(AutoDisplayDispatcher.generationForTests())
+        host.finish()
+    }
+
+    @Test
+    fun onSessionActiveReturnsIssuedGenerationAndUsesActualHostWindowFocus() {
+        val focusedHost = Robolectric.buildActivity(FocusedTestActivity::class.java).create().get()
+        setFakeSession(focusedHost)
+        shadowOf(app).clearNextStartedActivities()
+
+        val focusedGen = AutoDisplayDispatcher.onSessionActive(focusedHost, 21L, null)
+        assertNotNull("onSessionActive did not return newly issued display generation", focusedGen)
+        assertEquals(focusedGen, AutoDisplayDispatcher.generationForTests())
+        assertNull("already-focused host should not dispatch a redundant SHOW_CARPLAY", shadowOf(app).nextStartedActivity)
+        assertTrue(AutoDisplayDispatcher.summaryForTests().contains("state=activity_confirmed"))
+        assertTrue(AutoDisplayDispatcher.onFirstVideoFrame(focusedHost, focusedGen))
+        focusedHost.finish()
+
+        AutoDisplayDispatcher.resetForTests()
+        val unfocusedHost = Robolectric.buildActivity(Activity::class.java).create().get()
+        setFakeSession(unfocusedHost)
+        shadowOf(app).clearNextStartedActivities()
+
+        val unfocusedGen = AutoDisplayDispatcher.onSessionActive(unfocusedHost, 22L, null)
+        assertNotNull(unfocusedGen)
+        assertEquals(unfocusedGen, AutoDisplayDispatcher.generationForTests())
+        assertNotNull("unfocused host did not dispatch SHOW_CARPLAY", shadowOf(app).nextStartedActivity)
+        unfocusedHost.finish()
+    }
+
+    @Test
+    fun onHostDestroyedWithNullGenerationDoesNotCancelActiveDisplayOrRetries() {
+        val host = Robolectric.buildActivity(Activity::class.java).create().get()
+        setFakeSession(host)
+        val generation = AutoDisplayDispatcher.prepareAutoConnectLaunch(app, "launch", 31L)
+        assertNotNull(generation)
+        assertTrue(AutoDisplayDispatcher.onHostDisplayRequested(host, generation, requireExistingSession = false))
+        shadowOf(app).clearNextStartedActivities()
+
+        AutoDisplayDispatcher.onHostDestroyed(host, null)
+
+        assertEquals(generation, AutoDisplayDispatcher.generationForTests())
+        assertTrue(AutoDisplayDispatcher.summaryForTests().contains("state=requested"))
+        shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+        assertNotNull("retry was cancelled by a null-generation host destroy", shadowOf(app).nextStartedActivity)
+        host.finish()
+    }
+
+    @Test
+    fun hostDisplayRequestAllowsHandoffWhenPreviousHostIsFinishingOrNewGenerationStarts() {
+        val firstHost = Robolectric.buildActivity(Activity::class.java).create().get()
+        setFakeSession(firstHost)
+        val gen1 = requireNotNull(AutoDisplayDispatcher.prepareAutoConnectLaunch(app, "first", 41L))
+        assertTrue(AutoDisplayDispatcher.onHostDisplayRequested(firstHost, gen1, requireExistingSession = false))
+
+        // Finishing old host must not block adoption of a replacement host for the same generation.
+        firstHost.finish()
+        val replacementHost = Robolectric.buildActivity(Activity::class.java).create().get()
+        assertTrue(
+            "finishing old host blocked replacement host adoption",
+            AutoDisplayDispatcher.onHostDisplayRequested(replacementHost, gen1, requireExistingSession = false),
+        )
+
+        // A newer generation must also allow a new host to adopt ownership even while the previous host is alive.
+        val gen2 = requireNotNull(AutoDisplayDispatcher.prepareAutoConnectLaunch(app, "second", 42L))
+        val secondHost = Robolectric.buildActivity(Activity::class.java).create().get()
+        assertTrue(
+            "previous-generation host blocked new-generation host adoption",
+            AutoDisplayDispatcher.onHostDisplayRequested(secondHost, gen2, requireExistingSession = false),
+        )
+        assertEquals(gen2, AutoDisplayDispatcher.generationForTests())
+        replacementHost.finish()
+        secondHost.finish()
+    }
+
     private fun setFakeSession(owner: Any? = null) {
         val field = CarPlayBackgroundSession::class.java.getDeclaredField("stopAction").apply {
             isAccessible = true

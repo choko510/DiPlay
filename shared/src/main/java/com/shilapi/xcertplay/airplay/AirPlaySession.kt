@@ -388,7 +388,15 @@ class AirPlaySession(
                     )
                     traceEvent("control_rx", request.body.size)
                     val response = try {
-                        handle(request)
+                        if (cipher == null && !allowedBeforePairVerify(request)) {
+                            debugLog(
+                                "airplay rx ${request.method} ${request.path} refused before pair-verify",
+                                false,
+                            )
+                            RtspMessage.Response(status = STATUS_AUTHORIZATION_REQUIRED)
+                        } else {
+                            handle(request)
+                        }
                     } catch (error: Exception) {
                         Log.e(
                             TAG,
@@ -425,6 +433,20 @@ class AirPlaySession(
         } finally {
             debugLog("airplay control closing reason=$closeReason activeStreams=$activeStreams")
             close()
+        }
+    }
+
+    /**
+     * The control cipher exists only after the controller proved its key in pair-verify M3, so a
+     * request arriving without it comes from an unauthenticated peer. Only pairing and static info
+     * may be answered before encryption is established.
+     */
+    private fun allowedBeforePairVerify(request: RtspMessage.Request): Boolean {
+        val path = request.path.lowercase()
+        return when (request.method) {
+            "POST" -> path.endsWith("/pair-setup") || path.endsWith("/pair-verify")
+            "GET" -> path.endsWith("/info")
+            else -> false
         }
     }
 
@@ -835,6 +857,7 @@ class AirPlaySession(
         const val PLIST_CONTENT_TYPE = "application/x-apple-binary-plist"
         const val PAIRING_CONTENT_TYPE = "application/pairing+tlv8"
         const val OCTET_CONTENT_TYPE = "application/octet-stream"
+        const val STATUS_AUTHORIZATION_REQUIRED = 470
         val SAFE_TRACE_STAGES = setOf(
             "control_rx",
             "control_tx",

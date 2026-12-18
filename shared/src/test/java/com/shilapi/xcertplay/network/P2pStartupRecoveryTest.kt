@@ -11,17 +11,17 @@ class P2pStartupRecoveryTest {
         val plan = P2pStartupRecovery.plan(5180, preferred)
         assertEquals(preferred, plan.first())
         assertEquals(1, plan.count { it.frequencyMHz == 2437 })
-        assertEquals(listOf(2437, 5180, 5745, 2412, 2462, null), plan.map { it.frequencyMHz })
+        assertEquals(listOf(2437, 5180, 2412, 2462, 5745, null), plan.map { it.frequencyMHz })
     }
 
     @Test fun rejectedRememberedSystemConfigurationFallsBackToExplicitChannels() {
         val attempted = mutableListOf<Int?>()
-        val result = P2pStartupRecovery.create(5180, {}, P2pCreationRequest(P2pCreationMode.SYSTEM_DEFAULT)) {
+        val result = P2pStartupRecovery.create(2437, {}, P2pCreationRequest(P2pCreationMode.SYSTEM_DEFAULT)) {
             attempted += it.frequencyMHz
             if (it.frequencyMHz == null) throw P2pCreateRejected(WifiP2pManager.ERROR, "rejected")
         }
-        assertEquals(listOf(null, 5180), attempted)
-        assertEquals(5180, result.frequencyMHz)
+        assertEquals(listOf(null, 2437), attempted)
+        assertEquals(2437, result.frequencyMHz)
     }
 
     @Test fun unsafeRememberedFrequenciesDoNotBypassTheChannelPolicy() {
@@ -45,7 +45,7 @@ class P2pStartupRecoveryTest {
             attempts += it
             if (it.mode != P2pCreationMode.SYSTEM_DEFAULT) throw P2pCreateRejected(WifiP2pManager.ERROR, "rejected")
         }
-        assertEquals(listOf(5180, 5745, 2437, 2412, 2462, null), attempts.map { it.frequencyMHz })
+        assertEquals(listOf(5180, 2437, 2412, 2462, 5745, null), attempts.map { it.frequencyMHz })
         assertEquals(P2pCreationMode.SYSTEM_DEFAULT, mode.mode)
         assertEquals(5, retries)
     }
@@ -104,9 +104,13 @@ class P2pStartupRecoveryTest {
     }
 
     @Test fun planNeverRequestsDfsSixGhzInvalidOrPhoneUnfriendlyStationFrequencies() {
-        for (station in listOf(0, -1, 5191, 5260, 5500, 5955, 2472, 2484)) {
+        for (station in listOf(0, -1, 5955, 2472, 2484)) {
             val plan = P2pStartupRecovery.plan(station)
             assertEquals(listOf(5180, 5745, 2437, 2412, 2462, null), plan.map { it.frequencyMHz })
+        }
+        for (station in listOf(5191, 5260, 5500)) {
+            val plan = P2pStartupRecovery.plan(station)
+            assertEquals(listOf(2437, 2412, 2462, 5180, 5745, null), plan.map { it.frequencyMHz })
         }
         val plan = P2pStartupRecovery.plan(5200)
         assertEquals(5200, plan.first().frequencyMHz)

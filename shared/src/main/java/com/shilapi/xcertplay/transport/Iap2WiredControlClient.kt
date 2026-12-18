@@ -99,13 +99,18 @@ class Iap2WiredControlClient(
                     CARPLAY_AVAILABILITY -> {
                         onProgress("iap2 rx=0x4300 carplay-availability")
                         onProgress(carPlayAvailabilitySummary(incoming.payload))
-                        // LIVI sends its wired answer on every availability notification; do not gate it on
-                        // the phone's advertised availability boolean.
-                        send(carPlayStartSession(endpoint), deadlineNanos)
-                        stage = Iap2WiredControlStage.CARPLAY_START_SENT
-                        carPlayStartSessions++
-                        onTraceStage(ConnectionTraceStage.CARPLAY_START_SENT)
-                        onProgress("iap2 tx=0x4301 carplay-start-session")
+                        // Do not gate 0x4301 on the phone's advertised availability boolean; some iOS
+                        // states report availability=false before receiving StartSession. Still cap
+                        // replies so a misbehaving peer cannot loop StartSession forever.
+                        if (carPlayStartSessions >= MAX_CARPLAY_START_SESSION_SENDS) {
+                            onProgress("iap2 0x4301 ignored: maximum CarPlay StartSession sends reached")
+                        } else {
+                            send(carPlayStartSession(endpoint), deadlineNanos)
+                            stage = Iap2WiredControlStage.CARPLAY_START_SENT
+                            carPlayStartSessions++
+                            onTraceStage(ConnectionTraceStage.CARPLAY_START_SENT)
+                            onProgress("iap2 tx=0x4301 carplay-start-session")
+                        }
                     }
 
                     Iap2LocationMessages.START_LOCATION_INFORMATION -> {
@@ -172,6 +177,7 @@ class Iap2WiredControlClient(
         const val NO_TIMEOUT_MILLIS = Long.MAX_VALUE
         private const val CARPLAY_AVAILABILITY = 0x4300
         private const val CARPLAY_START_SESSION = 0x4301
+        private const val MAX_CARPLAY_START_SESSION_SENDS = 8
         private const val LOCATION_POLL_INTERVAL_MILLIS = 1_000L
         private const val DEFAULT_TIMEOUT_MILLIS = 60_000L
         private const val MAX_TIMEOUT_MILLIS = 24 * 60 * 60 * 1_000L
@@ -201,7 +207,7 @@ class Iap2WiredControlClient(
                 val available = availability?.available
                 val transport = availability?.identifier
                 "iap2 4300 wiredAvailable=$available usbTransport=${transport ?: "none"}"
-            } catch (error: RuntimeException) {
+            } catch (error: Exception) {
                 "iap2 4300 decode failed: ${error.message}"
             }
         }

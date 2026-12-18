@@ -1002,9 +1002,12 @@ class CarPlayController(
                 is CarPlayVpnService.AttachResult.Failed ->
                     throw IOException(result.message)
             }
+            val listenerPort = service.boundPort() ?: wirelessAirPlayConfig.port
+            val advertisedAirPlayConfig = wirelessAirPlayConfig.copy(port = listenerPort)
             debugLog(
                 "wireless AirPlay listener attached bind=$hostAddressText " +
-                    "port=${airPlayConfig.port}",
+                    "port=$listenerPort" +
+                    (if (listenerPort != wirelessAirPlayConfig.port) " (preferred ${wirelessAirPlayConfig.port} in use)" else ""),
             )
             if (isStaleWirelessRun(generation)) {
                 closeWirelessStack(expectedGeneration = generation)
@@ -1013,7 +1016,7 @@ class CarPlayController(
 
             val bonjourClient = CarPlayBonjour(
                 context = appContext,
-                config = wirelessAirPlayConfig,
+                config = advertisedAirPlayConfig,
                 identity = identity,
                 advertisedHost = hostAddress.hostAddress,
                 // Bind discovery and its connect probe to the same AP/address family as AirPlay.
@@ -1069,13 +1072,14 @@ class CarPlayController(
             val identification = config.identification.copy(
                 wireless = Iap2WirelessIdentification(hostBluetoothMac, hotspotInfo.ssid),
             )
+            // Only advertise the address CarPlayVpnService actually bound to avoid ECONNREFUSED on unbound families.
             val endpoint = Iap2WirelessCarPlayEndpoint(
                 ssid = hotspotInfo.ssid,
                 passphrase = hotspotInfo.passphrase,
                 channel = hotspotInfo.channel,
                 security = hotspotInfo.security,
                 ipAddresses = listOf(hostAddressText),
-                airPlayPort = airPlayConfig.port,
+                airPlayPort = listenerPort,
                 deviceIdentifier = deviceIdentifier,
                 publicKey = identity.publicKeyHex,
                 sourceVersion = airPlayConfig.sourceVersion,
@@ -1864,16 +1868,75 @@ class CarPlayController(
     private fun beginReenumeration(device: UsbDevice) {
         phase = Phase.REENUMERATION
         reenumerationAttempts += 1
+        val attempt = reenumerationAttempts
+        val generation = availabilityPollGeneration.incrementAndGet()
         traceConnection(ConnectionTraceStage.RETRY)
         onStatus(CarPlayStatus.SelectingConfiguration)
         iphoneHost.requestCarPlayReenumerationAsync(device, executor) { transition ->
-            when (transition) {
-                IphoneUsbHost.TransitionResult.ReenumerationRequested -> {
-                    onStatus(CarPlayStatus.WaitingForReenumeration)
+            mainHandler.post {
+                if (closed || phase != Phase.REENUMERATION || attempt != reenumerationAttempts ||
+                    generation != availabilityPollGeneration.get()
+                ) {
+                    return@post
                 }
-                is IphoneUsbHost.TransitionResult.Failed -> fail(transition.error)
+                when (transition) {
+                    IphoneUsbHost.TransitionResult.ReenumerationRequested -> {
+                        onStatus(CarPlayStatus.WaitingForReenumeration)
+                        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(REENUMERATION_TIMEOUT_MILLIS)
+                        watchReenumeration(device, attempt, generation, REENUMERATION_WAIT_MILLIS, deadlineNanos)
+                    }
+                    is IphoneUsbHost.TransitionResult.Failed -> fail(transition.error)
+                }
             }
         }
+    }
+
+    /**
+     * Some head units never broadcast the attach of the iPhone back in CarPlay mode, leaving wired
+     * CarPlay stuck on WaitingForReenumeration (#1220/#1251). Poll USB discovery after a grace period
+     * and resume if the same or re-enumerated iPhone is present, stopping cleanly on timeout.
+     */
+    private fun watchReenumeration(
+        device: UsbDevice,
+        attempt: Int,
+        generation: Int,
+        delayMillis: Long,
+        deadlineNanos: Long,
+    ) {
+        mainHandler.postDelayed({
+            if (closed || phase != Phase.REENUMERATION || attempt != reenumerationAttempts ||
+                generation != availabilityPollGeneration.get() || pendingIphonePermission != null
+            ) {
+                return@postDelayed
+            }
+            val iphones = iphoneHost.discover()
+            val listed = iphones.firstOrNull { it.deviceName == device.deviceName }
+            val returned = iphones.firstOrNull()
+            when {
+                listed != null -> {
+                    debugLog("USB transition unanswered after ${delayMillis}ms count=$attempt; checking the iPhone again")
+                    availabilityPollGeneration.incrementAndGet()
+                    requestIphonePermission(listed)
+                }
+                returned != null -> {
+                    debugLog("USB transition: the iPhone is back as ${returned.deviceName} without an attach count=$attempt")
+                    onIphoneAttached(returned)
+                }
+                System.nanoTime() >= deadlineNanos -> {
+                    debugLog("USB transition timed out after ${REENUMERATION_TIMEOUT_MILLIS}ms count=$attempt; returning to WaitingForIphone")
+                    reenumerationAttempts = 0
+                    phase = Phase.IPHONE
+                    onStatus(CarPlayStatus.WaitingForIphone)
+                    scheduleAvailabilityPoll(Phase.IPHONE, ::checkIphoneAvailability)
+                }
+                else -> {
+                    if (delayMillis == REENUMERATION_WAIT_MILLIS) {
+                        debugLog("USB transition: no iPhone listed after ${REENUMERATION_WAIT_MILLIS}ms count=$attempt; still looking")
+                    }
+                    watchReenumeration(device, attempt, generation, DEVICE_AVAILABILITY_POLL_INTERVAL_MILLIS, deadlineNanos)
+                }
+            }
+        }, delayMillis)
     }
 
     private fun onIphoneAttached(device: UsbDevice) {
@@ -2364,7 +2427,7 @@ class CarPlayController(
                 ?: throw IphoneUsbException.DeviceUnavailable("MFi coprocessor client is unavailable")
             val endpoint = Iap2WiredCarPlayEndpoint(
                 ipv6Addresses = listOf(config.linkLocal),
-                airPlayPort = airPlayConfig.port,
+                airPlayPort = vpnService?.boundPort() ?: airPlayConfig.port,
                 publicKey = identity.publicKeyHex,
                 sourceVersion = airPlayConfig.sourceVersion,
                 deviceIdentifier = ncmHostMac.macString(),
@@ -3748,6 +3811,8 @@ class CarPlayController(
         private const val WIRED_DIAGNOSTIC_WRITE_CHUNK_BYTES = 256
         private const val RFCOMM_CONNECT_TIMEOUT_MILLIS = 15_000L
         private const val MAXIMUM_REENUMERATION_ATTEMPTS = 2
+        private const val REENUMERATION_WAIT_MILLIS = 5_000L
+        private const val REENUMERATION_TIMEOUT_MILLIS = 30_000L
         private const val EXECUTOR_CLOSE_TIMEOUT_MILLIS = 2_000L
         private const val WIRED_SERVICE_TEARDOWN_TIMEOUT_MILLIS = 2_000L
         private const val WIRED_TEARDOWN_RETRY_MILLIS = 1_000L

@@ -317,12 +317,12 @@ class DspSettingsScreenTest {
             val expectedGainDb = 3.0
             val tabs = dspStudioTabs()
             val visits = mutableMapOf<DspStudioTab, Int>()
+            val visitsPerTab = 20
+            val totalSwitches = tabs.size * visitsPerTab
             val allocatedBytesBefore = requireNotNull(
                 Debug.getRuntimeStats()["art.gc.bytes-allocated"]?.toLongOrNull(),
             )
             val switchingStartedAt = System.nanoTime()
-            val switchesPerTab = 20
-            val totalSwitches = tabs.size * switchesPerTab
             repeat(totalSwitches) { index ->
                 val tab = tabs[(index + 1) % tabs.size]
                 visits[tab] = (visits[tab] ?: 0) + 1
@@ -379,7 +379,7 @@ class DspSettingsScreenTest {
                     )
                 }
             }
-            tabs.forEach { tab -> assertEquals(switchesPerTab, visits[tab]) }
+            tabs.forEach { tab -> assertEquals(visitsPerTab, visits[tab]) }
             assertEquals(macroBassImpact, studioSession.preview.macros.bassImpact)
             assertTrue(studioSession.isDirty)
             composeRule.onNodeWithText("Unsaved DSP Studio draft").assertExists()

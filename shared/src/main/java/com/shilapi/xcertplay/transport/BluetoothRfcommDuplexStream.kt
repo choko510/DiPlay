@@ -24,6 +24,7 @@ class BluetoothRfcommDuplexStream(
     private var closed = false
     private var socketCloseStarted = false
     private var failure: IOException? = null
+    private var flushAllowed = true
 
     private val reader = Thread(::readLoop, "xcertplay-bluetooth-rfcomm-reader").apply {
         isDaemon = true
@@ -41,7 +42,7 @@ class BluetoothRfcommDuplexStream(
             }
             try {
                 output.write(data)
-                output.flush()
+                if (flushAllowed) flushOutput()
             } catch (io: IOException) {
                 fail(io)
                 throw io
@@ -209,6 +210,20 @@ class BluetoothRfcommDuplexStream(
         return first
     }
 
+    /**
+     * Android's socket flush polls the TIOCOUTQ ioctl. Some head units refuse that ioctl with
+     * EACCES/EPERM although the write itself succeeded (#582). The bytes are already queued, so
+     * this socket stops flushing instead of failing the link.
+     */
+    private fun flushOutput() {
+        try {
+            output.flush()
+        } catch (error: IOException) {
+            if (!refusedIoctl(error)) throw error
+            flushAllowed = false
+        }
+    }
+
     private companion object {
         private const val READ_CHUNK_BYTES = 8_192
         private const val MAX_PENDING_BYTES = 65_536
@@ -217,3 +232,9 @@ class BluetoothRfcommDuplexStream(
         private val EMPTY = ByteArray(0)
     }
 }
+
+private val PERMISSION_ERRNO = Regex("\\bE(ACCES|PERM)\\b")
+
+/** A permission refusal as android.system.ErrnoException words it: "ioctl failed: EACCES (...)". */
+internal fun refusedIoctl(error: Throwable): Boolean =
+    generateSequence(error) { it.cause }.take(8).any { it.message?.contains(PERMISSION_ERRNO) == true }

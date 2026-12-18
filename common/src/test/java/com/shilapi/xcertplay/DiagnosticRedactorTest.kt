@@ -14,6 +14,7 @@ class DiagnosticRedactorTest {
                 it.reset("started")
                 it.append(audio)
                 it.append(video)
+                assertTrue(it.awaitIdle(5_000))
             }
             val report = folder.resolve("diplay.log").readText()
             assertTrue(report.contains(audio))
@@ -45,6 +46,7 @@ class DiagnosticRedactorTest {
             log.append("password=secret")
             repeat(1600) { log.append("connection state " + "x".repeat(690)) }
             log.append("CarPlay connected")
+            assertTrue(log.awaitIdle(5_000))
             log.close()
             assertTrue(folder.resolve("diplay.log").length() <= SessionLogFile.MAX_BYTES + 701)
             assertTrue(folder.resolve("previous.log").length() <= SessionLogFile.MAX_BYTES + 701)
@@ -60,6 +62,7 @@ class DiagnosticRedactorTest {
                     it.reset("session=$session")
                     it.append(if (session == 3) "Wi-Fi P2P create rejected code=0" else "CarPlay connected")
                     it.append("password=secret")
+                    assertTrue(it.awaitIdle(5_000))
                 }
             }
             val history = SessionLogFile.REPORT_NAMES.map { folder.resolve(it).readText() }

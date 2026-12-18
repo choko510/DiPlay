@@ -186,4 +186,5 @@
     <string name="dsp_eq_cabin_limit_note">承認済みのCabin EQバンドはEQグラフに表示され、実行時の15バンド上限を共有します。</string>
     <string name="dsp_capture_quiet_untrusted">校正には信頼できる読み取り値が必要です</string>
     <string name="dsp_capture_reference_higher">同じルートで、より高い信頼できる音量を記録してください</string>
+    <string name="iphone_sent_no_picture">The iPhone has not sent a picture since CarPlay started. Restart the iPhone (turn it off and on), then connect again.</string>
 </resources>

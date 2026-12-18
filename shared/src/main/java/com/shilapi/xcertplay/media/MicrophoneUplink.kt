@@ -32,6 +32,18 @@ internal interface MicrophoneUplinkController : Closeable {
 internal fun microphoneZeroReadBackoffMs(consecutiveEmptyReads: Int): Long =
     consecutiveEmptyReads.coerceIn(1, 10) * 5L
 
+/** Ordered AudioSource candidates so Siri falls back from VOICE_RECOGNITION to MIC when rejected (#371). */
+internal fun microphoneAudioSources(audioType: String): List<Int> = when (audioType) {
+    // Keep telephony strictly on VOICE_COMMUNICATION so echo cancellation is never silently bypassed.
+    "telephony" -> listOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+    // Siri falls back from VOICE_RECOGNITION to MIC when head-unit HAL rejects VOICE_RECOGNITION (#371).
+    "speechrecognition" -> listOf(
+        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+        MediaRecorder.AudioSource.MIC,
+    )
+    else -> listOf(MediaRecorder.AudioSource.MIC)
+}
+
 /**
  * Captures one PCM microphone stream and sends it back to the phone as sealed CarPlay RTP.
  *
@@ -81,11 +93,6 @@ internal class MicrophoneUplink(
             return false
         }
 
-        val source = when (config.audioType) {
-            "telephony" -> MediaRecorder.AudioSource.VOICE_COMMUNICATION
-            "speechrecognition" -> MediaRecorder.AudioSource.VOICE_RECOGNITION
-            else -> MediaRecorder.AudioSource.MIC
-        }
         val nextEncoder = if (config.codec == AudioCodecKind.OPUS) {
             OpusEncoder(
                 OpusEncoderConfiguration(
@@ -104,27 +111,42 @@ internal class MicrophoneUplink(
             return false
         }
         val bufferSize = maxOf(minBuffer * 2, config.frameBytes * 4)
-        val nextRecorder = try {
-            AudioRecord.Builder()
-                .setAudioSource(source)
-                .setAudioFormat(
-                    AndroidAudioFormat.Builder()
-                        .setEncoding(AndroidAudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(config.sampleRate)
-                        .setChannelMask(channelMask)
-                        .build(),
-                )
-                .setBufferSizeInBytes(bufferSize)
-                .build()
-        } catch (error: Exception) {
-            Log.e(TAG, "microphone recorder creation failed error=${error.javaClass.simpleName}")
-            nextEncoder?.close()
-            running.set(false)
-            return false
+        var selectedSource: Int? = null
+        var nextRecorder: AudioRecord? = null
+        for (candidateSource in microphoneAudioSources(config.audioType)) {
+            val built = try {
+                AudioRecord.Builder()
+                    .setAudioSource(candidateSource)
+                    .setAudioFormat(
+                        AndroidAudioFormat.Builder()
+                            .setEncoding(AndroidAudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(config.sampleRate)
+                            .setChannelMask(channelMask)
+                            .build(),
+                    )
+                    .setBufferSizeInBytes(bufferSize)
+                    .build()
+            } catch (error: Exception) {
+                Log.w(TAG, "microphone recorder creation failed source=$candidateSource error=${error.javaClass.simpleName}")
+                null
+            } ?: continue
+            if (built.state != AudioRecord.STATE_INITIALIZED) {
+                Log.w(TAG, "microphone recorder failed to initialize source=$candidateSource")
+                runCatching { built.release() }
+                continue
+            }
+            try {
+                built.startRecording()
+                selectedSource = candidateSource
+                nextRecorder = built
+                break
+            } catch (error: Exception) {
+                Log.w(TAG, "microphone startRecording failed source=$candidateSource error=${error.javaClass.simpleName}")
+                runCatching { built.release() }
+            }
         }
-        if (nextRecorder.state != AudioRecord.STATE_INITIALIZED) {
-            Log.w(TAG, "microphone recorder failed to initialize")
-            nextRecorder.release()
+        if (nextRecorder == null) {
+            Log.e(TAG, "microphone recorder failed for all candidate sources type=${config.audioType}")
             nextEncoder?.close()
             running.set(false)
             return false
@@ -137,7 +159,8 @@ internal class MicrophoneUplink(
             }
         } catch (error: Exception) {
             Log.e(TAG, "microphone socket creation failed error=${error.javaClass.simpleName}")
-            nextRecorder.release()
+            runCatching { nextRecorder.stop() }
+            runCatching { nextRecorder.release() }
             nextEncoder?.close()
             running.set(false)
             return false
@@ -147,20 +170,19 @@ internal class MicrophoneUplink(
         socket = nextSocket
         opusEncoder = nextEncoder
         return try {
-            nextRecorder.startRecording()
             thread = Thread({ capture(nextRecorder, nextSocket) }, "carplay-mic").apply {
                 isDaemon = true
                 start()
             }
             Log.i(
                 TAG,
-                "microphone uplink started type=${config.audioType} " +
+                "microphone uplink started type=${config.audioType} source=$selectedSource " +
                     "rate=${config.sampleRate} channels=${config.channels} " +
                     "frameMs=${config.frameMillis} port=${config.port}",
             )
             true
         } catch (error: Exception) {
-            Log.e(TAG, "microphone recording failed error=${error.javaClass.simpleName}")
+            Log.e(TAG, "microphone thread start failed error=${error.javaClass.simpleName}")
             release()
             false
         }
@@ -235,7 +257,7 @@ internal class MicrophoneUplink(
                 socket = socket,
                 counters = counters,
                 body = body,
-                samples = config.samplesPerPacket,
+                samples = config.rtpSamplesPerPacket,
             )
         }
     }
@@ -333,11 +355,8 @@ internal class MicrophoneUplink(
         running.set(false)
         val currentRecorder = recorder
         recorder = null
-        try {
-            currentRecorder?.release()
-        } catch (_: Exception) {
-            // Best effort.
-        }
+        runCatching { currentRecorder?.stop() }
+        runCatching { currentRecorder?.release() }
         val currentSocket = socket
         socket = null
         try {

@@ -60,4 +60,5 @@
     <string name="dsp_speed_diagnostics_export_json">JSON書き出し</string>
     <string name="dsp_speed_diagnostics_export_done">診断ファイルを保存しました: %1$s</string>
     <string name="dsp_speed_diagnostics_export_failed">診断ファイルを保存できませんでした</string>
+    <string name="iphone_sent_no_picture">CarPlayの開始後、iPhoneから映像が届いていません。iPhoneを再起動（電源を切ってから入れ直す）してから、もう一度接続してください。</string>
 </resources>

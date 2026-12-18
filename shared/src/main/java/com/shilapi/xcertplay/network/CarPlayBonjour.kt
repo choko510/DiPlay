@@ -8,10 +8,11 @@ import android.os.Build
 import android.util.Log
 import com.shilapi.xcertplay.airplay.AirPlayConfig
 import com.shilapi.xcertplay.airplay.AirPlayIdentity
-import java.io.BufferedReader
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
-import java.io.InputStreamReader
+import java.io.InputStream
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -126,8 +127,12 @@ class CarPlayBonjour(
     private val useInterfaceMdns: Boolean = false,
     private val onEvent: (CarPlayBonjourEvent) -> Unit = {},
 ) : Closeable {
-    private val nsdManager = (context.applicationContext ?: context)
-        .getSystemService(Context.NSD_SERVICE) as NsdManager
+    private val appContext = context.applicationContext ?: context
+    // Interface-bound mDNS does not need Android's NSD service, which may be absent on some head units.
+    private val nsdManager: NsdManager by lazy {
+        appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+            ?: throw IOException("Android NSD service is unavailable")
+    }
     private val services = LinkedBlockingQueue<NsdServiceInfo>()
     private val interfaceServices = LinkedBlockingQueue<Pair<CarPlayBonjourEndpoint, InetAddress>>()
     private val discoveryEvents = LinkedBlockingQueue<CarPlayBonjourEvent.Discovery>(32)
@@ -240,7 +245,15 @@ class CarPlayBonjour(
                     val address = requireNotNull(localAdvertisedAddress) {
                         "Interface mDNS requires a local advertised address"
                     }
-                    val dns = JmDNS.create(address, "carplay-${config.deviceId.replace(":", "")}")
+                    val hostName = "carplay-${config.deviceId.replace(":", "")}"
+                    // Cache the local name to avoid reverse DNS while preserving the IPv6 scope.
+                    val mdnsAddress = if (address is Inet6Address) {
+                        address.scopedInterface?.let { Inet6Address.getByAddress(hostName, address.address, it) }
+                            ?: Inet6Address.getByAddress(hostName, address.address, address.scopeId)
+                    } else {
+                        InetAddress.getByAddress(hostName, address.address)
+                    }
+                    val dns = JmDNS.create(mdnsAddress, hostName)
                     interfaceMdns = dns
                     dns.addServiceListener("$CARPLAY_CONTROL_SERVICE_TYPE.local.", interfaceListener)
                     dns.registerService(ServiceInfo.create(
@@ -536,10 +549,7 @@ class CarPlayBonjour(
             val output = socket.getOutputStream()
             output.write(request.toByteArray(StandardCharsets.US_ASCII))
             output.flush()
-            val reader = BufferedReader(
-                InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII),
-            )
-            return reader.readLine()
+            return readStatusLine(socket.getInputStream())
                 ?: throw IOException("AirPlay control probe returned no status line")
         } finally {
             synchronized(lifecycleLock) {
@@ -583,7 +593,24 @@ class CarPlayBonjour(
         const val PROBE_RETRY_DELAY_MILLIS = 1_500L
         const val CONNECT_TIMEOUT_MILLIS = 3_000
         const val READ_TIMEOUT_MILLIS = 3_000
+        const val MAX_STATUS_LINE_BYTES = 8 * 1024
         const val JOIN_TIMEOUT_MILLIS = 2_000L
         const val FAILURE_NONE = -1
+    }
+
+    /** Reads up to the first newline. Fails when the host sends more than [MAX_STATUS_LINE_BYTES] without one. */
+    private fun readStatusLine(input: InputStream): String? {
+        val line = ByteArrayOutputStream()
+        val buffered = BufferedInputStream(input)
+        while (true) {
+            val next = buffered.read()
+            if (next < 0) return if (line.size() == 0) null else line.toString(StandardCharsets.US_ASCII.name()).removeSuffix("\r")
+            if (next == '\n'.code) break
+            if (line.size() >= MAX_STATUS_LINE_BYTES) {
+                throw IOException("AirPlay control probe status line over $MAX_STATUS_LINE_BYTES bytes")
+            }
+            line.write(next)
+        }
+        return line.toString(StandardCharsets.US_ASCII.name()).removeSuffix("\r")
     }
 }

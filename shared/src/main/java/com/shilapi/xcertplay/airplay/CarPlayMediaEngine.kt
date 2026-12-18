@@ -638,8 +638,9 @@ class CarPlayMediaEngine(
         }
     }
 
-    private fun audioListener(state: AudioState, slot: AudioOwnerSlot<AudioState>): AudioStream.Listener =
-        object : AudioStream.Listener {
+    private fun audioListener(state: AudioState, slot: AudioOwnerSlot<AudioState>): AudioStream.Listener {
+        val clockProbe = RtpClockProbe()
+        return object : AudioStream.Listener {
             override fun onStarted(firstSample: Int) {
                 state.firstSample = firstSample
                 state.originNs = System.nanoTime()
@@ -651,6 +652,12 @@ class CarPlayMediaEngine(
 
             override fun onRtp(rtp: ByteArray, sample: Int) {
                 if (slot.owner !== state) return
+                clockProbe.observe(sample, System.nanoTime())?.let { hz ->
+                    state.key.session.logDebug(
+                        "Audio: rtp clock type=${state.key.type} audioType=${state.format.audioType} " +
+                            "measuredHz=$hz microphoneClockHz=${state.microphoneConfig?.opusClockRate ?: "none"}",
+                    )
+                }
                 val microphone = synchronized(slot.lock) {
                     if (slot.owner !== state) {
                         null
@@ -679,6 +686,7 @@ class CarPlayMediaEngine(
                 if (slot.owner === state) state.capture?.record(wire, rtp, sample, error)
             }
         }
+    }
 
     private fun startAudioSinkLocked(
         state: AudioState,
@@ -902,7 +910,7 @@ class CarPlayMediaEngine(
         } else if (framesPerPacket > 0) {
             Math.round(framesPerPacket * 1000.0 / format.sampleRate).toInt().coerceIn(5, 60)
         } else {
-            20
+            MicrophoneConfig.pcmFrameMillis(format.sampleRate, format.channels)
         }
         val opusBitrate = when {
             formatBits and OPUS_48K != 0L -> 96_000
@@ -920,6 +928,7 @@ class CarPlayMediaEngine(
             key = key,
             codec = format.codec,
             bitrate = if (format.codec == AudioCodecKind.OPUS) opusBitrate else null,
+            opusClockRate = MicrophoneConfig.opusClockRate(formatBits),
         )
     }
 

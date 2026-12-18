@@ -98,6 +98,8 @@ internal fun interface AudioTrackWriteAdapterForTest {
  * decoded with MediaCodec onto a Surface; audio streams are decoded to PCM and
  * played through AudioTrack. Call [close] when the session tears down.
  */
+private const val MAIN_SCREEN_TYPE = 110
+
 class AndroidMediaSink(
     private val dspConfigProvider: DspConfigProvider,
     surface: Surface? = null,
@@ -342,12 +344,21 @@ class AndroidMediaSink(
         videoDecoder(type, restorePendingConfig = false)?.configure(codec, savedConfig.codecData)
     }
 
+    /**
+     * False until the main screen's first video frame arrives on the active stream.
+     * Screen-stream keepalives never reach the sink, so a stuck iPhone leaves this false (#1097).
+     */
+    @Volatile var mainVideoReceived = false
+        private set
+
     override fun onVideoFrame(type: Int, naluBytes: ByteArray) {
+        if (type == MAIN_SCREEN_TYPE) mainVideoReceived = true
         videoDecoder(type)?.submit(naluBytes)
     }
 
     override fun onScreenStreamActive(type: Int, active: Boolean) {
         synchronized(videoDecoderLocks.computeIfAbsent(type) { Any() }) {
+            if (type == MAIN_SCREEN_TYPE) mainVideoReceived = false
             videoStreamGenerations.advance(type)
             if (!active) {
                 videoRecoveryHandlers.remove(type)
@@ -1516,7 +1527,7 @@ internal class AudioRenderer(
     private val rendererOwnerToken: Long = 1L,
 ) : Closeable {
     private val playbackRouteOwnerToken = playbackRouteOwnerTokens.incrementAndGet()
-    private data class AudioPacket(val rtp: ByteArray, val sample: Int)
+    private data class AudioPacket(val rtp: ByteArray, val sample: Int, val lostBefore: Int = 0)
     private data class PreparedRendererDspUpdate(
         val update: DspPreparedUpdate,
         val graphConfig: DspRuntimeConfig,
@@ -1691,6 +1702,17 @@ internal class AudioRenderer(
     private var playbackStarted = false
     private var prebufferBytes = 0
     private var startThresholdBytes = 0
+    private val lostMusicFill = if (
+        format.audioType == "media" && format.codec != AudioCodecKind.LPCM && format.sampleRate > 0
+    ) {
+        LostMusicFill(format.sampleRate)
+    } else {
+        null
+    }
+    private val sequenceGap = if (lostMusicFill != null) RtpSequenceGap() else null
+    private var underrunsAfterLastWrite = 0
+    private var lostMusicSilence = ByteArray(0)
+    private var lostFramesFilled = 0L
     private var fadeApplied = false
     private var droppedPacketsLogged = false
     private var packetFailureLogged = false
@@ -1837,7 +1859,7 @@ internal class AudioRenderer(
         val now = System.nanoTime()
         val previous = lastArrivalNs.getAndSet(now)
         if (previous != 0L) maxArrivalGapMs.accumulateAndGet((now - previous) / 1_000_000L, ::maxOf)
-        val packet = AudioPacket(rtp, sample)
+        val packet = AudioPacket(rtp, sample, lostBefore = sequenceGap?.lostBefore(rtp) ?: 0)
         if (queue.offer(packet)) {
             if (!lifecycle.isRunning) queue.remove(packet)
             return
@@ -2113,6 +2135,7 @@ internal class AudioRenderer(
         }
         playbackRouteLogged = false
         statsLastUnderruns = runCatching { built.underrunCount }.getOrDefault(0)
+        underrunsAfterLastWrite = statsLastUnderruns
         frameBytes = nextFrameBytes
         bytesPerSecond = sampleRate.toLong() * frameBytes
         val capacityBytes = runCatching { built.bufferSizeInFrames * frameBytes }
@@ -2347,7 +2370,14 @@ internal class AudioRenderer(
                         val sample = (packet.sample.toLong() and 0xffff_ffffL) +
                             index * AAC_SAMPLES_PER_ACCESS_UNIT
                         val timestampUs = sampleTimestampMapper.presentationTimeUs(sample.toInt())
+                        if (index == 0 && packet.lostBefore > 0) {
+                            lostMusicFill?.lossBefore(timestampUs, packet.lostBefore)
+                        }
                         if (aacAdtsFallback) {
+                            if (accessUnit.size > MediaCodecSupport.MAX_ADTS_ACCESS_UNIT_BYTES) {
+                                report("Audio: dropping oversize AAC access unit (${accessUnit.size} bytes)")
+                                return@forEachIndexed
+                            }
                             feedCodec(
                                 MediaCodecSupport.adtsFrame(accessUnit, format.sampleRate, format.channels),
                                 timestampUs,
@@ -2387,7 +2417,9 @@ internal class AudioRenderer(
                         }
                         return
                     }
-                    feedCodec(accessUnit, sampleTimestampMapper.presentationTimeUs(packet.sample))
+                    val opusPtsUs = sampleTimestampMapper.presentationTimeUs(packet.sample)
+                    if (packet.lostBefore > 0) lostMusicFill?.lossBefore(opusPtsUs, packet.lostBefore)
+                    feedCodec(accessUnit, opusPtsUs)
                 }
             }
         } catch (error: InterruptedException) {
@@ -2415,8 +2447,16 @@ internal class AudioRenderer(
         countRawAacFallbackSubmission: Boolean = false,
     ): Boolean {
         val currentCodec = codec ?: return false
-        val index = currentCodec.dequeueInputBuffer(INPUT_TIMEOUT_US)
+        // Drain decoded output before giving up on input (#618), capped at 100 ms so a slowed
+        // decoder does not accumulate backlog while CarPlay is in the background (#644).
+        val index = VideoInputPump.acquire(
+            running = { lifecycle.isRunning },
+            drain = { drainCodec(currentCodec) },
+            dequeue = { currentCodec.dequeueInputBuffer(INPUT_TIMEOUT_US) },
+            timeoutNs = AUDIO_INPUT_WAIT_NS,
+        )
         if (index < 0) {
+            if (!lifecycle.isRunning) return false
             inputDropped++
             if (inputDropped == 1) {
                 Log.w(
@@ -2500,6 +2540,52 @@ internal class AudioRenderer(
                                         ?: AndroidAudioFormat.ENCODING_PCM_16BIT
                                     val sourceSample =
                                         sampleTimestampMapper.sampleAtPresentationTimeUs(info.presentationTimeUs)
+                                    val decodedSampleRate = pendingDecoderPcmFormat?.sampleRate
+                                        ?: activeDecoderPcmFormat?.sampleRate
+                                        ?: format.sampleRate
+                                    lostMusicFill?.updateSampleRate(decodedSampleRate)
+                                    val decodedChannels = pendingDecoderPcmFormat?.channels
+                                        ?: activeDecoderPcmFormat?.channels
+                                        ?: format.channels.coerceIn(1, 2)
+                                    val decodedBytesPerSample = when (decoderEncoding) {
+                                        AndroidAudioFormat.ENCODING_PCM_8BIT -> 1
+                                        AndroidAudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
+                                        AndroidAudioFormat.ENCODING_PCM_32BIT,
+                                        AndroidAudioFormat.ENCODING_PCM_FLOAT -> 4
+                                        else -> 2
+                                    }
+                                    val decodedBytesPerFrame = decodedChannels * decodedBytesPerSample
+                                    val decodedFrames = if (decodedBytesPerFrame > 0) size / decodedBytesPerFrame else 0
+                                    val fillFrames = if (decodedFrames > 0) {
+                                        lostMusicFill?.silenceBefore(
+                                            info.presentationTimeUs,
+                                            decodedFrames,
+                                            fillLimitFrames(),
+                                        ) ?: 0
+                                    } else {
+                                        0
+                                    }
+                                    if (fillFrames > 0) {
+                                        // Always synthesize PCM-16 silence (0x0000) matching decodedChannels so 8-bit
+                                        // unsigned or 24/32-bit decoder encodings never get mis-strided or emit a DC click.
+                                        val fillBytes = fillFrames * decodedChannels * 2
+                                        if (lostMusicSilence.size < fillBytes) {
+                                            lostMusicSilence = ByteArray(fillBytes)
+                                        } else {
+                                            lostMusicSilence.fill(0, 0, fillBytes)
+                                        }
+                                        if (lostFramesFilled == 0L) {
+                                            Log.i(TAG, "audio first lost music filled frames=$fillFrames")
+                                        }
+                                        lostFramesFilled += fillFrames
+                                        writeDecodedPcm(
+                                            source = lostMusicSilence,
+                                            offset = 0,
+                                            length = fillBytes,
+                                            decoderEncoding = AndroidAudioFormat.ENCODING_PCM_16BIT,
+                                            sourceSample = sourceSample,
+                                        )
+                                    }
                                     writeDecodedPcm(
                                         source = pcm,
                                         offset = 0,
@@ -2507,6 +2593,9 @@ internal class AudioRenderer(
                                         decoderEncoding = decoderEncoding,
                                         sourceSample = sourceSample,
                                     )
+                                    if (lostMusicFill != null) {
+                                        underrunsAfterLastWrite = runCatching { track?.underrunCount ?: 0 }.getOrDefault(0)
+                                    }
                                 }
                             }
                         }
@@ -5013,6 +5102,7 @@ internal class AudioRenderer(
         }
         for (accessUnit in replay) {
             if (!lifecycle.isRunning) break
+            if (accessUnit.bytes.size > MediaCodecSupport.MAX_ADTS_ACCESS_UNIT_BYTES) continue
             feedCodec(
                 MediaCodecSupport.adtsFrame(accessUnit.bytes, format.sampleRate, format.channels),
                 accessUnit.presentationTimeUs,
@@ -5104,6 +5194,7 @@ internal class AudioRenderer(
         startThresholdBytes = 0
         fadeApplied = false
         statsLastUnderruns = 0
+        underrunsAfterLastWrite = 0
         trackCreationRetry.reset()
         lastTrackFailureLogNs = 0L
         lastTrackFailureLogFormat = null
@@ -5145,6 +5236,15 @@ internal class AudioRenderer(
         timestampUnavailableLogged = false
     }
 
+    /** The start level while the track still plays what it held before this buffer's hole, else 0. */
+    private fun fillLimitFrames(): Int {
+        val currentTrack = track ?: return 0
+        if (!playbackStarted || runCatching { currentTrack.underrunCount }.getOrDefault(0) != underrunsAfterLastWrite) {
+            return 0
+        }
+        return if (frameBytes > 0) startThresholdBytes / frameBytes else 0
+    }
+
     private companion object {
         val NEXT_AUDIO_OWNER_EPOCH = AtomicLong()
         const val TAG = "xcertplay-usb"
@@ -5153,6 +5253,7 @@ internal class AudioRenderer(
         const val OPUS_CODEC_DELAY_NANOS = 6_500_000L
         const val OPUS_SEEK_PRE_ROLL_NANOS = 80_000_000L
         const val INPUT_TIMEOUT_US = 10_000L
+        const val AUDIO_INPUT_WAIT_NS = 100_000_000L
         const val AUDIO_POLL_MILLIS = 10L
         const val LIVE_CROSSFADE_DIVISOR = 50
         const val DSP_NATIVE_OK = 0

@@ -33,6 +33,12 @@ android {
         }
     }
 
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
 
     localAuthenticationAssets?.let { sourceSets.getByName("main").assets.srcDir(it) }
 

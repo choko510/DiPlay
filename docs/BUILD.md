@@ -10,7 +10,7 @@ Requirements: JDK 25, Android SDK 37.2, NDK 27.0.12077973 for the shared native 
 
 The source-only APKs contain no accessory identity. Standalone CarPlay requires runtime authentication provisioning. Tests generate synthetic identities at runtime; no test private-key files are tracked.
 
-Application APKs are split by ABI to avoid packaging every GeckoView native library into one very large download. Builds produce `arm64-v8a`, `armeabi-v7a` and `x86_64` APKs; distribute all three and install the one matching the head unit. No supported ABI is removed, and no universal APK is produced. The current arm64 debug APK is about 242 MB because GeckoView's native runtime is large; release size may differ.
+Application APKs are split by ABI to avoid packaging every GeckoView native library into one very large download. Builds produce `arm64-v8a`, `armeabi-v7a` and `x86_64` APKs; distribute all three and install the one matching the head unit. No supported ABI is removed, and no universal APK is produced. Native libraries are packaged compressed (`jniLibs.useLegacyPackaging = true`), bringing the current arm64 debug APK to about 147 MB (down from ~242 MB uncompressed); release size may differ.
 
 ## Local release packaging
 

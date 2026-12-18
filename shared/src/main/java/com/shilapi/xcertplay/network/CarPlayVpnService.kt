@@ -172,27 +172,14 @@ class CarPlayVpnService : VpnService() {
                 .setSession(SESSION_NAME)
                 .setMtu(TUN_MTU)
                 .setBlocking(true)
+                // An empty app list routes every UID through this VPN. Scope it before establish;
+                // rejection must reach the existing attachment cleanup, never an unscoped retry.
+                .addAllowedApplication(packageName)
                 .establish()
                 ?: throw IOException("VpnService.establish returned null")
             tun = tunFd
             wiredPathDiagnostics?.record(WiredPathEvent.VPN_ESTABLISHED, generation.toLong())
 
-            val ipv6Bridge = Ipv6NcmBridge(
-                ncm = ncm,
-                tun = tunFd,
-                hostMac = hostMac,
-                wiredPathDiagnostics = wiredPathDiagnostics,
-                wiredStartupTiming = wiredStartupTiming,
-                expectedAirPlayAddress = address.address,
-                airPlayPort = config.port,
-                attachGeneration = generation.toLong(),
-                onError = { error -> onTransportError(generation, listener, error) },
-                onBridgeStarted = {
-                    // This marks worker startup, not a live NCM link.
-                    listener.onConnectionTrace(ConnectionTraceStage.NCM_BRIDGE_STARTED)
-                },
-            )
-            bridge = ipv6Bridge
             startAirPlayServer(
                 generation,
                 AirPlayAttachment(
@@ -208,6 +195,23 @@ class CarPlayVpnService : VpnService() {
                     wiredStartupTiming = wiredStartupTiming,
                 ),
             )
+            val effectivePort = boundPort() ?: config.port
+            val ipv6Bridge = Ipv6NcmBridge(
+                ncm = ncm,
+                tun = tunFd,
+                hostMac = hostMac,
+                wiredPathDiagnostics = wiredPathDiagnostics,
+                wiredStartupTiming = wiredStartupTiming,
+                expectedAirPlayAddress = address.address,
+                airPlayPort = effectivePort,
+                attachGeneration = generation.toLong(),
+                onError = { error -> onTransportError(generation, listener, error) },
+                onBridgeStarted = {
+                    // This marks worker startup, not a live NCM link.
+                    listener.onConnectionTrace(ConnectionTraceStage.NCM_BRIDGE_STARTED)
+                },
+            )
+            bridge = ipv6Bridge
             ipv6Bridge.start()
             AttachResult.Started
         } catch (error: Exception) {
@@ -285,6 +289,9 @@ class CarPlayVpnService : VpnService() {
 
     fun isAttached(): Boolean = active.get() && attachment != null
 
+    /** Port the AirPlay listener actually bound, which may differ from the configured port. */
+    fun boundPort(): Int? = attachment?.config?.port
+
     override fun onDestroy() {
         detach()
         super.onDestroy()
@@ -294,16 +301,27 @@ class CarPlayVpnService : VpnService() {
         generation: Int,
         replacement: AirPlayAttachment,
     ) {
-        val server = serverStartupHooks.createServerSocket()
+        val server = AirPlayPortSelector.bind(
+            address = replacement.address,
+            preferredPort = replacement.config.port,
+            createSocket = serverStartupHooks.createServerSocket,
+        ) { busy, bound ->
+            Log.w(TAG, "AirPlay port $busy is in use; listening on $bound instead")
+        }
+        val effectiveAttachment =
+            if (server.localPort > 0 && server.localPort != replacement.config.port) {
+                replacement.copy(config = replacement.config.copy(port = server.localPort))
+            } else {
+                replacement
+            }
         var ownershipTransferred = false
         try {
-            server.bind(InetSocketAddress(replacement.address, replacement.config.port))
-            serverStartupHooks.prepareListener(replacement.wiredPathDiagnostics, generation.toLong(), server)
+            serverStartupHooks.prepareListener(effectiveAttachment.wiredPathDiagnostics, generation.toLong(), server)
             val acceptThread = Thread(
                 { acceptLoop(generation, server) },
                 "airplay-accept",
             ).apply { isDaemon = true }
-            attachment = replacement
+            attachment = effectiveAttachment
             serverSocket = server
             ownershipTransferred = true
             serverStartupHooks.startAcceptThread(acceptThread)

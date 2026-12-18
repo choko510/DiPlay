@@ -151,16 +151,17 @@ object ScreenCodec {
         if (payload.size < 4 || payload.startsWithStartCode()) return payload
 
         var offset = 0
-        while (offset + 4 <= payload.size) {
+        while (offset <= payload.size - 4) {
             val length = readU32Be(payload, offset)
             offset += 4
-            if (length <= 0 || offset + length > payload.size) return payload
+            // Subtraction avoids Int overflow: `offset + length` wraps for lengths like 0x7FFFFFFF.
+            if (length <= 0 || length > payload.size - offset) return payload
             offset += length
         }
         if (offset != payload.size) return payload
 
         offset = 0
-        while (offset + 4 <= payload.size) {
+        while (offset <= payload.size - 4) {
             val length = readU32Be(payload, offset)
             payload[offset] = 0
             payload[offset + 1] = 0

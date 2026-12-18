@@ -2340,6 +2340,10 @@ internal class AudioRenderer(
                             index * AAC_SAMPLES_PER_ACCESS_UNIT
                         val timestampUs = sampleTimestampMapper.presentationTimeUs(sample.toInt())
                         if (aacAdtsFallback) {
+                            if (accessUnit.size > MediaCodecSupport.MAX_ADTS_ACCESS_UNIT_BYTES) {
+                                report("Audio: dropping oversize AAC access unit (${accessUnit.size} bytes)")
+                                return@forEachIndexed
+                            }
                             feedCodec(
                                 MediaCodecSupport.adtsFrame(accessUnit, format.sampleRate, format.channels),
                                 timestampUs,
@@ -5005,6 +5009,7 @@ internal class AudioRenderer(
         }
         for (accessUnit in replay) {
             if (!lifecycle.isRunning) break
+            if (accessUnit.bytes.size > MediaCodecSupport.MAX_ADTS_ACCESS_UNIT_BYTES) continue
             feedCodec(
                 MediaCodecSupport.adtsFrame(accessUnit.bytes, format.sampleRate, format.channels),
                 accessUnit.presentationTimeUs,

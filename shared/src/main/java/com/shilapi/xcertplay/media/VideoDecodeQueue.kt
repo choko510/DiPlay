@@ -65,8 +65,22 @@ internal class VideoDecodeQueue(
         }
         if (queuedJob is VideoJob.Resync && jobs.lastOrNull() is VideoJob.Resync) return
         if (queuedJob is VideoJob.Frame) {
-            val frames = jobs.filterIsInstance<VideoJob.Frame>()
-            if (frames.size >= maxFrames || frames.sumOf { it.nalus.size.toLong() } + queuedJob.nalus.size > maxBytes) {
+            var frames = 0
+            var bytes = queuedJob.nalus.size.toLong()
+            var overflow = maxFrames <= 0 || bytes > maxBytes
+            if (!overflow) {
+                for (pending in jobs) {
+                    if (pending is VideoJob.Frame) {
+                        frames++
+                        bytes += pending.nalus.size.toLong()
+                        if (frames >= maxFrames || bytes > maxBytes) {
+                            overflow = true
+                            break
+                        }
+                    }
+                }
+            }
+            if (overflow) {
                 discardFrames()
                 jobs.offer(VideoJob.Resync)
             }

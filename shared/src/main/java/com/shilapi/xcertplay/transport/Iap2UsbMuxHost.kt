@@ -5,6 +5,8 @@ import java.io.Closeable
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicLong
 
+internal const val MAX_USBMUX_RECEIVED_BYTES = 8 * 1024 * 1024
+
 /**
  * USBMUX version-2 host over an already claimed iPhone bulk pipe.
  *
@@ -379,6 +381,7 @@ class Iap2UsbMuxTcpConnection internal constructor(
     private val stateLock = Object()
     private val writeLock = Any()
     private val received = ArrayDeque<ByteArray>()
+    private var receivedBytes = 0
     private var nextSequence = 0
     private var nextAcknowledgement = 0
     private var connected = false
@@ -435,10 +438,13 @@ class Iap2UsbMuxTcpConnection internal constructor(
                 return ByteArray(0)
             }
             val packet = received.removeFirst()
+            receivedBytes -= packet.size
             return if (packet.size <= maxBytes) {
                 packet
             } else {
-                received.addFirst(packet.copyOfRange(maxBytes, packet.size))
+                val tail = packet.copyOfRange(maxBytes, packet.size)
+                received.addFirst(tail)
+                receivedBytes += tail.size
                 packet.copyOf(maxBytes)
             }
         }
@@ -543,11 +549,33 @@ class Iap2UsbMuxTcpConnection internal constructor(
             return
         }
         if (payload.isNotEmpty()) {
+            var overflow = false
             synchronized(stateLock) {
                 if (closed) return
-                nextAcknowledgement += payload.size
-                received.addLast(payload)
-                stateLock.notifyAll()
+                if (receivedBytes + payload.size > MAX_USBMUX_RECEIVED_BYTES) {
+                    failure = IphoneUsbException.Protocol(
+                        "USBMUX TCP receive buffer for port $destinationPort exceeded $MAX_USBMUX_RECEIVED_BYTES bytes",
+                    )
+                    closed = true
+                    received.clear()
+                    receivedBytes = 0
+                    stateLock.notifyAll()
+                    overflow = true
+                } else {
+                    nextAcknowledgement += payload.size
+                    received.addLast(payload)
+                    receivedBytes += payload.size
+                    stateLock.notifyAll()
+                }
+            }
+            if (overflow) {
+                try {
+                    sendControl(TCP_RST or TCP_ACK)
+                } catch (_: IphoneUsbException) {
+                    // Best-effort peer reset when receive queue overflows.
+                }
+                host.removeConnection(this)
+                return
             }
             sendControl(TCP_ACK)
         }

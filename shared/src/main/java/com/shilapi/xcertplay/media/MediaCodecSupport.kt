@@ -153,8 +153,14 @@ object MediaCodecSupport {
         return false
     }
 
+    /** Maximum AAC access unit size that fits in ADTS's 13-bit frame-length field (8191 - 7). */
+    const val MAX_ADTS_ACCESS_UNIT_BYTES = 8191 - 7
+
     /** Wraps one raw AAC-LC access unit in an MPEG-4 ADTS frame. */
     fun adtsFrame(accessUnit: ByteArray, sampleRate: Int, channels: Int): ByteArray {
+        require(accessUnit.size <= MAX_ADTS_ACCESS_UNIT_BYTES) {
+            "AAC access unit ${accessUnit.size} exceeds ADTS 13-bit frame length limit"
+        }
         val frequencyIndex = aacFrequencyIndex(sampleRate)
         val channelConfig = channels.coerceIn(1, 7)
         val frameLength = accessUnit.size + 7

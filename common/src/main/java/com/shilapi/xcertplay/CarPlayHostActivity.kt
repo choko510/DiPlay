@@ -1320,7 +1320,12 @@ class CarPlayHostActivity : ComponentActivity() {
 
     private fun requestWirelessPermissions() {
         val permissions = requiredWirelessPermissions()
-        if (permissions.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) {
+        // Only request missing permissions; some OEM ROMs silently deny the whole batch when
+        // already-granted permissions are included alongside ungranted ones.
+        val missingPermissions = permissions.filter {
+            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missingPermissions.isEmpty()) {
             wirelessPermissionsReady = true
             wirelessPermissionsRefused = false
             updateHotspotStatusBlock()
@@ -1330,7 +1335,7 @@ class CarPlayHostActivity : ComponentActivity() {
         wirelessPermissionsReady = false
         updateHotspotStatusBlock()
         awaitingWirelessPermissions = true
-        wirelessPermissions.launch(permissions.toTypedArray())
+        wirelessPermissions.launch(missingPermissions.toTypedArray())
     }
 
     private fun showMissingWirelessPermission() {

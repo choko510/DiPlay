@@ -33,6 +33,17 @@ android {
         }
     }
 
+    androidResources {
+        localeFilters += listOf("ja", "en")
+    }
+
+    // MFi authentication uses ECDSA/ECDH only; unused BouncyCastle PQC tables add ~1.2 MB.
+    packaging {
+        resources {
+            excludes += "org/bouncycastle/pqc/**"
+        }
+    }
+
 
     localAuthenticationAssets?.let { sourceSets.getByName("main").assets.srcDir(it) }
 

@@ -47,40 +47,48 @@ class MicrophoneUplinkRecorderFailureTest {
     }
 
     @Test
-    fun rejectedSpeechRecognitionSourceDoesNotFallBackAndASeparateUplinkCanStart() {
+    fun rejectedSpeechRecognitionSourceFallsBackToMicAndFailsWhenBothRejected() {
         RecorderBuilder.rejectedSources = setOf(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-        val rejected = MicrophoneUplink(config("speechrecognition"))
-
+        val fallback = MicrophoneUplink(config("speechrecognition"))
         try {
-            assertFalse(rejected.start())
-            assertEquals(listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION), RecorderBuilder.attempts.toList())
-        } finally {
-            rejected.close()
-        }
-
-        RecorderBuilder.rejectedSources = emptySet()
-        val next = MicrophoneUplink(config("speechrecognition"))
-        try {
-            assertTrue(next.start())
+            assertTrue(fallback.start())
             assertEquals(
-                listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.VOICE_RECOGNITION),
+                listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC),
                 RecorderBuilder.attempts.toList(),
             )
         } finally {
-            next.close()
+            fallback.close()
+        }
+
+        RecorderBuilder.attempts.clear()
+        RecorderBuilder.rejectedSources = setOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+        )
+        val rejected = MicrophoneUplink(config("speechrecognition"))
+        try {
+            assertFalse(rejected.start())
+            assertEquals(
+                listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC),
+                RecorderBuilder.attempts.toList(),
+            )
+        } finally {
+            rejected.close()
         }
     }
 
     @Test
-    fun uninitializedSpeechRecognitionRecorderIsReleasedWithoutFallback() {
+    fun uninitializedSpeechRecognitionRecorderIsReleasedBeforeFallingBackToMic() {
         RecorderBuilder.uninitializedSources = setOf(MediaRecorder.AudioSource.VOICE_RECOGNITION)
         val uplink = MicrophoneUplink(config("speechrecognition"))
 
         try {
-            assertFalse(uplink.start())
-            assertEquals(listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION), RecorderBuilder.attempts.toList())
-            assertEquals(1, RecorderBuilder.built.size)
-            assertTrue((RecorderBuilder.built.single() as RejectedRecorder).released)
+            assertTrue(uplink.start())
+            assertEquals(
+                listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC),
+                RecorderBuilder.attempts.toList(),
+            )
+            assertTrue((RecorderBuilder.built.first() as RejectedRecorder).released)
         } finally {
             uplink.close()
         }

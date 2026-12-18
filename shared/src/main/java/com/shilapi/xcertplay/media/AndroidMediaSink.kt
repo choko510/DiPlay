@@ -1508,7 +1508,7 @@ internal class AudioRenderer(
     private val rendererOwnerToken: Long = 1L,
 ) : Closeable {
     private val playbackRouteOwnerToken = playbackRouteOwnerTokens.incrementAndGet()
-    private data class AudioPacket(val rtp: ByteArray, val sample: Int)
+    private data class AudioPacket(val rtp: ByteArray, val sample: Int, val lostBefore: Int = 0)
     private data class PreparedRendererDspUpdate(
         val update: DspPreparedUpdate,
         val graphConfig: DspRuntimeConfig,
@@ -1683,6 +1683,11 @@ internal class AudioRenderer(
     private var playbackStarted = false
     private var prebufferBytes = 0
     private var startThresholdBytes = 0
+    private val lostMusicFill = if (format.audioType == "media" && format.sampleRate > 0) LostMusicFill(format.sampleRate) else null
+    private val sequenceGap = if (lostMusicFill != null) RtpSequenceGap() else null
+    private var underrunsAfterLastWrite = 0
+    private var lostMusicSilence = ByteArray(0)
+    private var lostFramesFilled = 0L
     private var fadeApplied = false
     private var droppedPacketsLogged = false
     private var packetFailureLogged = false
@@ -1829,7 +1834,7 @@ internal class AudioRenderer(
         val now = System.nanoTime()
         val previous = lastArrivalNs.getAndSet(now)
         if (previous != 0L) maxArrivalGapMs.accumulateAndGet((now - previous) / 1_000_000L, ::maxOf)
-        val packet = AudioPacket(rtp, sample)
+        val packet = AudioPacket(rtp, sample, lostBefore = sequenceGap?.lostBefore(rtp) ?: 0)
         if (queue.offer(packet)) {
             if (!lifecycle.isRunning) queue.remove(packet)
             return
@@ -2284,6 +2289,9 @@ internal class AudioRenderer(
             val rtp = packet.rtp
             val payloadSize = rtp.size - RTP_HEADER_BYTES
             if (payloadSize <= 0) return
+            if (packet.lostBefore > 0 && format.codec != AudioCodecKind.LPCM) {
+                lostMusicFill?.lossBefore(sampleTimestampMapper.presentationTimeUs(packet.sample), packet.lostBefore)
+            }
             when (format.codec) {
                 AudioCodecKind.LPCM -> {
                     if (payloadSize % frameBytes != 0) {
@@ -2411,7 +2419,14 @@ internal class AudioRenderer(
         countRawAacFallbackSubmission: Boolean = false,
     ): Boolean {
         val currentCodec = codec ?: return false
-        val index = currentCodec.dequeueInputBuffer(INPUT_TIMEOUT_US)
+        // Drain decoded output before giving up on input (#618), capped at 100 ms so a slowed
+        // decoder does not accumulate backlog while CarPlay is in the background (#644).
+        val index = VideoInputPump.acquire(
+            running = { lifecycle.isRunning },
+            drain = { drainCodec(currentCodec) },
+            dequeue = { currentCodec.dequeueInputBuffer(INPUT_TIMEOUT_US) },
+            timeoutNs = AUDIO_INPUT_WAIT_NS,
+        )
         if (index < 0) {
             inputDropped++
             if (inputDropped == 1) {
@@ -2496,6 +2511,39 @@ internal class AudioRenderer(
                                         ?: AndroidAudioFormat.ENCODING_PCM_16BIT
                                     val sourceSample =
                                         sampleTimestampMapper.sampleAtPresentationTimeUs(info.presentationTimeUs)
+                                    val decodedBytesPerFrame = when (decoderEncoding) {
+                                        AndroidAudioFormat.ENCODING_PCM_FLOAT -> (activeDecoderPcmFormat?.channels ?: pendingDecoderPcmFormat?.channels ?: format.channels.coerceIn(1, 2)) * 4
+                                        else -> frameBytes
+                                    }
+                                    val decodedFrames = if (decodedBytesPerFrame > 0) size / decodedBytesPerFrame else 0
+                                    val fillFrames = if (decodedFrames > 0) {
+                                        lostMusicFill?.silenceBefore(
+                                            info.presentationTimeUs,
+                                            decodedFrames,
+                                            fillLimitFrames(),
+                                        ) ?: 0
+                                    } else {
+                                        0
+                                    }
+                                    if (fillFrames > 0) {
+                                        val fillBytes = fillFrames * decodedBytesPerFrame
+                                        if (lostMusicSilence.size < fillBytes) {
+                                            lostMusicSilence = ByteArray(fillBytes)
+                                        } else {
+                                            lostMusicSilence.fill(0, 0, fillBytes)
+                                        }
+                                        if (lostFramesFilled == 0L) {
+                                            Log.i(TAG, "audio first lost music filled frames=$fillFrames")
+                                        }
+                                        lostFramesFilled += fillFrames
+                                        writeDecodedPcm(
+                                            source = lostMusicSilence,
+                                            offset = 0,
+                                            length = fillBytes,
+                                            decoderEncoding = decoderEncoding,
+                                            sourceSample = sourceSample,
+                                        )
+                                    }
                                     writeDecodedPcm(
                                         source = pcm,
                                         offset = 0,
@@ -2503,6 +2551,9 @@ internal class AudioRenderer(
                                         decoderEncoding = decoderEncoding,
                                         sourceSample = sourceSample,
                                     )
+                                    if (lostMusicFill != null) {
+                                        underrunsAfterLastWrite = runCatching { track?.underrunCount ?: 0 }.getOrDefault(0)
+                                    }
                                 }
                             }
                         }
@@ -5142,6 +5193,15 @@ internal class AudioRenderer(
         timestampUnavailableLogged = false
     }
 
+    /** The start level while the track still plays what it held before this buffer's hole, else 0. */
+    private fun fillLimitFrames(): Int {
+        val currentTrack = track ?: return 0
+        if (!playbackStarted || runCatching { currentTrack.underrunCount }.getOrDefault(0) != underrunsAfterLastWrite) {
+            return 0
+        }
+        return if (frameBytes > 0) startThresholdBytes / frameBytes else 0
+    }
+
     private companion object {
         val NEXT_AUDIO_OWNER_EPOCH = AtomicLong()
         const val TAG = "xcertplay-usb"
@@ -5150,6 +5210,7 @@ internal class AudioRenderer(
         const val OPUS_CODEC_DELAY_NANOS = 6_500_000L
         const val OPUS_SEEK_PRE_ROLL_NANOS = 80_000_000L
         const val INPUT_TIMEOUT_US = 10_000L
+        const val AUDIO_INPUT_WAIT_NS = 100_000_000L
         const val AUDIO_POLL_MILLIS = 10L
         const val LIVE_CROSSFADE_DIVISOR = 50
         const val DSP_NATIVE_OK = 0

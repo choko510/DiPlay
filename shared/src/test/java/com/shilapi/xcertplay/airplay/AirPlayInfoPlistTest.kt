@@ -347,6 +347,32 @@ class AirPlayInfoPlistTest {
         assertEquals(setOf(100, 101, 102), audioTypes(wireless))
     }
 
+    @Test
+    fun disablingMicrophoneOmitsOnlyAudioInputFormatsAndPreservesOutputs() {
+        listOf(false, true).forEach { wireless ->
+            val enabled = audioInfo(sampleRate = 48_000, microphone = true, wirelessAudio = wireless)
+            val disabled = audioInfo(sampleRate = 48_000, microphone = false, wirelessAudio = wireless)
+
+            assertEquals(enabled.keys, disabled.keys)
+            val enabledWithoutAudioFormats = BplistCodec.encode(enabled.filterKeys { it != "audioFormats" })
+            val disabledWithoutAudioFormats = BplistCodec.encode(disabled.filterKeys { it != "audioFormats" })
+            assertTrue(
+                "Non-audioFormats /info fields should encode identically when microphone is disabled",
+                enabledWithoutAudioFormats.contentEquals(disabledWithoutAudioFormats),
+            )
+
+            val enabledFormats = (enabled["audioFormats"] as List<*>).map { it as Map<*, *> }
+            val disabledFormats = (disabled["audioFormats"] as List<*>).map { it as Map<*, *> }
+            assertEquals(enabledFormats.size, disabledFormats.size)
+            assertTrue(enabledFormats.any { it.containsKey("audioInputFormats") })
+            disabledFormats.forEachIndexed { index, disabledEntry ->
+                assertFalse(disabledEntry.containsKey("audioInputFormats"))
+                val expectedWithoutInput = enabledFormats[index].filterKeys { it != "audioInputFormats" }
+                assertEquals(expectedWithoutInput, disabledEntry)
+            }
+        }
+    }
+
     private fun audioInfo(
         sampleRate: Int,
         microphone: Boolean = false,

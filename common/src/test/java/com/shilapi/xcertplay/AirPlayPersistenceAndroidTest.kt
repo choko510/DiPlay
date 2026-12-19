@@ -75,4 +75,30 @@ class AirPlayPersistenceAndroidTest {
             editor.commit()
         }
     }
+
+    @Test
+    fun usePhoneMicrophoneDefaultsOffPersistsAndFormatsDiagnosticMode() {
+        val context = RuntimeEnvironment.getApplication()
+        val preferences = context.getSharedPreferences("xcertplay_airplay", Context.MODE_PRIVATE)
+        val hadSavedValue = preferences.contains("use_phone_microphone")
+        val savedValue = preferences.getBoolean("use_phone_microphone", false)
+
+        try {
+            preferences.edit().remove("use_phone_microphone").commit()
+            assertEquals(false, AirPlayPersistence.loadUsePhoneMicrophone(context))
+            assertEquals("micMode=head_unit", AirPlayPersistence.diagnosticMicMode(false))
+
+            AirPlayPersistence.saveUsePhoneMicrophone(context, true)
+            assertEquals(true, AirPlayPersistence.loadUsePhoneMicrophone(context))
+            assertEquals(
+                "micMode=iphone_fallback (disabled by user)",
+                AirPlayPersistence.diagnosticMicMode(true),
+            )
+        } finally {
+            val editor = preferences.edit()
+            if (hadSavedValue) editor.putBoolean("use_phone_microphone", savedValue)
+            else editor.remove("use_phone_microphone")
+            editor.commit()
+        }
+    }
 }

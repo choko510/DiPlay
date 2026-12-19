@@ -66,6 +66,36 @@ class CarPlayHostActivityReconnectTest {
     }
 
     @Test
+    fun disablingUsePhoneMicrophoneWithoutPermissionMarksMicrophonePermissionUnresolved() {
+        val app = RuntimeEnvironment.getApplication()
+        val previousUsePhoneMic = AirPlayPersistence.loadUsePhoneMicrophone(app)
+        val bootstrapReady = field(DiPlayBootstrap, "ready")
+        val wasBootstrapReady = bootstrapReady.getBoolean(DiPlayBootstrap)
+        bootstrapReady.setBoolean(DiPlayBootstrap, true)
+        AirPlayPersistence.saveUsePhoneMicrophone(app, true)
+        val lifecycle = Robolectric.buildActivity(CarPlayHostActivity::class.java).create()
+        val activity = lifecycle.get()
+        try {
+            assertTrue(field(activity, "microphonePermissionResolved").getBoolean(activity))
+            assertFalse(field(activity, "microphoneAvailable").getBoolean(activity))
+
+            field(activity, "usePhoneMicrophone").setBoolean(activity, false)
+            field(activity, "menuOpen").setBoolean(activity, true)
+            activity.javaClass.getDeclaredMethod("saveSettingsAndReconnect")
+                .apply { isAccessible = true }
+                .invoke(activity)
+
+            assertFalse(AirPlayPersistence.loadUsePhoneMicrophone(app))
+            assertFalse(field(activity, "microphonePermissionResolved").getBoolean(activity))
+        } finally {
+            lifecycle.destroy()
+            AirPlayPersistence.saveUsePhoneMicrophone(app, previousUsePhoneMic)
+            CarPlayBackgroundSession.clear()
+            bootstrapReady.setBoolean(DiPlayBootstrap, wasBootstrapReady)
+        }
+    }
+
+    @Test
     fun shutdownTeardownRetriesAreBoundedAndRetainTheSessionBarrier() {
         CarPlayBackgroundSession.clear()
         val bootstrapReady = field(DiPlayBootstrap, "ready")

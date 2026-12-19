@@ -190,6 +190,7 @@ class DiPlaySessionService : Service() {
             0
         }
         if (Build.VERSION.SDK_INT >= 30 &&
+            !AirPlayPersistence.loadUsePhoneMicrophone(this) &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         ) {
             types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE

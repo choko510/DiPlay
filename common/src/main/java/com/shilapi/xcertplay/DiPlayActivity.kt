@@ -471,6 +471,24 @@ class DiPlayActivity : ComponentActivity() {
                 bufferPresets.indexOf(AirPlayPersistence.loadMediaBufferMillis(this)).coerceAtLeast(0)) {
                 AirPlayPersistence.saveMediaBufferMillis(this, bufferPresets[it])
             }
+            toggle(
+                card,
+                getString(R.string.ui_use_phone_microphone),
+                getString(R.string.ui_use_phone_microphone_description),
+                AirPlayPersistence.loadUsePhoneMicrophone(this),
+            ) { enabled ->
+                AirPlayPersistence.saveUsePhoneMicrophone(this, enabled)
+                if (CarPlayBackgroundSession.hasSession()) {
+                    AlertDialog.Builder(this)
+                        .setTitle(getString(R.string.ui_use_phone_microphone))
+                        .setMessage(getString(R.string.ui_use_phone_microphone_reconnect_message))
+                        .setPositiveButton(getString(R.string.ui_apply_reconnect)) { _, _ ->
+                            connect(AirPlayPersistence.loadWirelessEnabled(this))
+                        }
+                        .setNegativeButton(getString(R.string.ui_later), null)
+                        .show()
+                }
+            }
             choice(card, getString(R.string.ui_frame_rate), listOf(R.string.ui_frame_rate_30, R.string.ui_frame_rate_60).map(::getString), if (AirPlayPersistence.loadFps(this) == 60) 1 else 0) { AirPlayPersistence.saveFps(this, if (it == 1) 60 else 30) }
             toggle(card, getString(R.string.ui_efficient_video), getString(R.string.ui_efficient_video_description), AirPlayPersistence.loadHevcEnabled(this)) { AirPlayPersistence.saveHevcEnabled(this, it) }
             toggle(card, getString(R.string.ui_right_hand_drive), getString(R.string.ui_right_hand_drive_description), AirPlayPersistence.loadRightHandDrive(this)) { AirPlayPersistence.saveRightHandDrive(this, it) }
@@ -1400,6 +1418,7 @@ class DiPlayActivity : ComponentActivity() {
                     appendLine("Saved video preference (may differ from active session): ${if (AirPlayPersistence.loadHevcEnabled(appContext)) "HEVC" else "H.264"}; ${AirPlayPersistence.loadFps(appContext)} fps")
                     appendLine("CarPlay size: ${com.shilapi.xcertplay.airplay.CarPlaySize.fromWidthMillimeters(AirPlayPersistence.loadWidthPhysicalMm(appContext)).label}")
                     appendLine("Saved resolution preference (may differ from active session): ${AirPlayPersistence.loadDisplayScaleTenths(appContext) * 10}%")
+                    appendLine("Saved microphone preference (may differ from active session): ${AirPlayPersistence.diagnosticMicMode(AirPlayPersistence.loadUsePhoneMicrophone(appContext))}")
                     appendLine("Session: ${if (CarPlayBackgroundSession.active) "active" else if (CarPlayBackgroundSession.hasSession()) "connecting" else "stopped"}")
                     appendLine("Auto display: ${AutoDisplayDispatcher.diagnostics(appContext)}")
                     appendLine("Head-unit board: ${Build.BOARD}; hardware: ${Build.HARDWARE}; build: ${Build.DISPLAY}")

@@ -9,6 +9,7 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.math.BigInteger
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val AIRPLAY_MAIN_SCREEN_TYPE = 110
 private const val AIRPLAY_ALT_SCREEN_TYPE = 111
@@ -156,6 +157,7 @@ class CarPlayMediaEngine(
     private val audioSlots = ConcurrentHashMap<Int, AudioOwnerSlot<AudioState>>()
     private val pendingIapTunnels = ConcurrentHashMap<AirPlaySession, PendingIapTunnel>()
     @Volatile private var iapTunnelHandler: ((BlockingDuplexByteStream) -> Boolean)? = null
+    private val microphoneDisabledSkipLogged = AtomicBoolean(false)
     internal var beforeAudioOwnerCommitForTest: ((AirPlaySession, Int) -> Unit)? = null
     internal var beforeAudioReceiverStartForTest: ((AudioOwnerToken) -> Unit)? = null
     internal var audioStreamTestHooksForTest: AudioStreamTestHooks? = null
@@ -898,7 +900,17 @@ class CarPlayMediaEngine(
         stream: Map<String, Any?>,
         format: AudioFormat,
     ): MicrophoneConfig? {
-        if (!microphoneEnabled || !MicrophoneRequestPolicy.wantsMicrophone(type, stream)) return null
+        if (!MicrophoneRequestPolicy.wantsMicrophone(type, stream)) return null
+        if (!microphoneEnabled) {
+            if (microphoneDisabledSkipLogged.compareAndSet(false, true)) {
+                Log.i(
+                    TAG,
+                    "Skipping microphone uplink start because head-unit microphone is disabled " +
+                        "(type=$type audioType=${format.audioType})",
+                )
+            }
+            return null
+        }
         if (format.channels != 1) return null
         val port = MicrophoneRequestPolicy.destinationPort(stream) ?: return null
         val host = session.remoteAddress ?: return null

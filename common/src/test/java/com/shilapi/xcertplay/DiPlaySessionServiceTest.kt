@@ -76,4 +76,34 @@ class DiPlaySessionServiceTest {
             controller.destroy()
         }
     }
+
+    @Test
+    fun usePhoneMicrophoneOmitsMicrophoneForegroundServiceType() {
+        val application: Application = RuntimeEnvironment.getApplication()
+        shadowOf(application).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        val previous = AirPlayPersistence.loadUsePhoneMicrophone(application)
+        val controller = Robolectric.buildService(DiPlaySessionService::class.java).create()
+        val service = controller.get()
+        val appliedForegroundTypes = mutableListOf<Int>()
+        service.startForegroundTypedForTest = { _, _, types -> appliedForegroundTypes += types }
+
+        try {
+            AirPlayPersistence.saveUsePhoneMicrophone(application, true)
+            service.onStartCommand(Intent(application, DiPlaySessionService::class.java), 0, 1)
+            assertTrue(
+                "FOREGROUND_SERVICE_TYPE_MICROPHONE should be omitted when usePhoneMicrophone is enabled",
+                appliedForegroundTypes.last() and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE == 0,
+            )
+
+            AirPlayPersistence.saveUsePhoneMicrophone(application, false)
+            service.onStartCommand(Intent(application, DiPlaySessionService::class.java), 0, 2)
+            assertTrue(
+                "FOREGROUND_SERVICE_TYPE_MICROPHONE should be included when head-unit mic is enabled",
+                appliedForegroundTypes.last() and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE != 0,
+            )
+        } finally {
+            AirPlayPersistence.saveUsePhoneMicrophone(application, previous)
+            controller.destroy()
+        }
+    }
 }

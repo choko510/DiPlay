@@ -1418,7 +1418,7 @@ class DiPlayActivity : ComponentActivity() {
                     appendLine("Saved video preference (may differ from active session): ${if (AirPlayPersistence.loadHevcEnabled(appContext)) "HEVC" else "H.264"}; ${AirPlayPersistence.loadFps(appContext)} fps")
                     appendLine("CarPlay size: ${com.shilapi.xcertplay.airplay.CarPlaySize.fromWidthMillimeters(AirPlayPersistence.loadWidthPhysicalMm(appContext)).label}")
                     appendLine("Saved resolution preference (may differ from active session): ${AirPlayPersistence.loadDisplayScaleTenths(appContext) * 10}%")
-                    appendLine("Microphone: ${AirPlayPersistence.diagnosticMicMode(AirPlayPersistence.loadUsePhoneMicrophone(appContext))}")
+                    appendLine("Saved microphone preference (may differ from active session): ${AirPlayPersistence.diagnosticMicMode(AirPlayPersistence.loadUsePhoneMicrophone(appContext))}")
                     appendLine("Session: ${if (CarPlayBackgroundSession.active) "active" else if (CarPlayBackgroundSession.hasSession()) "connecting" else "stopped"}")
                     appendLine("Auto display: ${AutoDisplayDispatcher.diagnostics(appContext)}")
                     appendLine("Head-unit board: ${Build.BOARD}; hardware: ${Build.HARDWARE}; build: ${Build.DISPLAY}")

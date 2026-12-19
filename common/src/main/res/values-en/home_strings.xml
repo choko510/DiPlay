@@ -99,7 +99,7 @@
     <string name="ui_music_buffer_1000">1000 ms · most stable</string>
     <string name="ui_use_phone_microphone">Use iPhone microphone (disable head unit mic)</string>
     <string name="ui_use_phone_microphone_description">Turn on if your head unit has no microphone (experimental; verify while parked). Reconnect CarPlay to apply.</string>
-    <string name="ui_use_phone_microphone_reconnect_message">Reconnect CarPlay to apply this setting. Confirm while parked.</string>
+    <string name="ui_use_phone_microphone_reconnect_message">Reconnect CarPlay to apply this setting. Verify while parked.</string>
     <string name="ui_frame_rate">Frame rate</string>
     <string name="ui_frame_rate_30">30 fps · lighter load</string>
     <string name="ui_frame_rate_60">60 fps · smoother motion</string>

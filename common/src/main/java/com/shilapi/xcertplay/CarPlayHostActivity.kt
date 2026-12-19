@@ -649,6 +649,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private var locationPermissionAvailable = false
     private var speedAdaptiveHostAttached = false
     private var usePhoneMicrophone = false
+    private var usePhoneMicrophoneSwitch: Switch? = null
     private var microphoneAvailable = false
     private var microphonePermissionResolved = false
     private var wirelessEnabled = false
@@ -1158,9 +1159,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     return
                 }
             }
-            microphoneAvailable =
-                checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-            microphonePermissionResolved = usePhoneMicrophone || microphoneAvailable
+            refreshMicrophonePermissionState()
             updateDebugOverlays()
         } else {
             val displayGeneration = autoDisplayGeneration
@@ -1181,9 +1180,7 @@ class CarPlayHostActivity : ComponentActivity() {
             } else if (initialAction == CarPlayHostActions.OPEN_CARPLAY) {
                 AutoDisplayDispatcher.onDisplaySuperseded()
             }
-            microphoneAvailable =
-                checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-            microphonePermissionResolved = usePhoneMicrophone || microphoneAvailable
+            refreshMicrophonePermissionState()
             if (reusedBackgroundSession) {
                 updateDebugOverlays()
             } else if (microphonePermissionResolved) {
@@ -2882,15 +2879,18 @@ class CarPlayHostActivity : ComponentActivity() {
             )
         }
 
+        val usePhoneMicRow = settingsSwitchRow(
+            label = getString(R.string.ui_use_phone_microphone),
+            checked = usePhoneMicrophone,
+            description = getString(R.string.ui_use_phone_microphone_description),
+        ) { checked ->
+            if (usePhoneMicrophone == checked) return@settingsSwitchRow
+            usePhoneMicrophone = checked
+            appendLog("Use iPhone microphone ${if (checked) "enabled" else "disabled"}; applies on reconnect")
+        }
+        usePhoneMicrophoneSwitch = (usePhoneMicRow as? LinearLayout)?.getChildAt(1) as? Switch
         content.addView(
-            settingsSwitchRow(
-                label = getString(R.string.ui_use_phone_microphone),
-                checked = usePhoneMicrophone,
-                description = getString(R.string.ui_use_phone_microphone_description),
-            ) { checked ->
-                usePhoneMicrophone = checked
-                appendLog("Use iPhone microphone ${if (checked) "enabled" else "disabled"}; applies on reconnect")
-            },
+            usePhoneMicRow,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -3434,6 +3434,8 @@ class CarPlayHostActivity : ComponentActivity() {
             Log.w(TAG, "Could not restore the previous AirPlay icon error=${error.javaClass.simpleName}")
         }
         settingsBaseline = null
+        refreshMicrophonePermissionState()
+        usePhoneMicrophoneSwitch?.isChecked = usePhoneMicrophone
         locationPermissionAvailable = hasFineLocationPermission()
         hotspotStatus = HotspotStatus(state = if (wirelessEnabled) "stopped" else "off")
         syncMfiSettingsControls()
@@ -5080,6 +5082,12 @@ class CarPlayHostActivity : ComponentActivity() {
         )
     }
 
+    private fun refreshMicrophonePermissionState() {
+        microphoneAvailable =
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        microphonePermissionResolved = usePhoneMicrophone || microphoneAvailable
+    }
+
     private fun effectiveHeadUnitMicrophoneEnabled(): Boolean =
         microphoneAvailable && !usePhoneMicrophone
 
@@ -6069,6 +6077,7 @@ class CarPlayHostActivity : ComponentActivity() {
         if (!validateMfiSettings()) return
         if (!validateManualHotspotSettings()) return
         if (!persistMenuSettings()) return
+        refreshMicrophonePermissionState()
         settingsBaseline = null
         finishSettingsMenu("Settings saved")
     }
@@ -6095,7 +6104,10 @@ class CarPlayHostActivity : ComponentActivity() {
         )
         if (handshakeResetInProgress) {
             startAfterHandshakeReset = true
-        } else {
+        }
+        if (!microphonePermissionResolved) {
+            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+        } else if (!handshakeResetInProgress) {
             maybeStartCarPlay()
         }
     }

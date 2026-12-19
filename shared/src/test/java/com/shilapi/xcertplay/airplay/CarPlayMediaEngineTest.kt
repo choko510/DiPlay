@@ -882,7 +882,14 @@ class CarPlayMediaEngineTest {
         try {
             assertNotNull(disabledEngine.onAudio(disabledSession, 100, validMicrophoneAudioSetup(2L)))
             audioListenerForCurrentState(disabledEngine, 100).onStarted(1_234)
+            assertNotNull(disabledEngine.onAudio(disabledSession, 100, validMicrophoneAudioSetup(3L)))
+            audioListenerForCurrentState(disabledEngine, 100).onStarted(1_235)
             assertEquals(0, microphoneStarts.get())
+            val loggedFlag = CarPlayMediaEngine::class.java
+                .getDeclaredField("microphoneDisabledSkipLogged")
+                .apply { isAccessible = true }
+                .get(disabledEngine) as java.util.concurrent.atomic.AtomicBoolean
+            assertTrue(loggedFlag.get())
         } finally {
             disabledEngine.onSessionClosed(disabledSession)
             disabledSession.close()

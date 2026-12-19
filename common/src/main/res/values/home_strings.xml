@@ -96,6 +96,9 @@
     <string name="ui_music_buffer_300">300 ms · 標準</string>
     <string name="ui_music_buffer_500">500 ms</string>
     <string name="ui_music_buffer_1000">1000 ms · 最も安定</string>
+    <string name="ui_use_phone_microphone">iPhone のマイクを使用する（ナビ側マイク無効）</string>
+    <string name="ui_use_phone_microphone_description">ナビにマイクが付いていない場合や、内蔵マイクを使いたくない場合にオンにします（実験的・停車中に確認）。変更を反映するには再接続が必要です。</string>
+    <string name="ui_use_phone_microphone_reconnect_message">この設定を反映するには CarPlay の再接続が必要です。停車中に実行してください。</string>
     <string name="ui_frame_rate">フレームレート</string>
     <string name="ui_frame_rate_30">30 fps · 負荷を軽減</string>
     <string name="ui_frame_rate_60">60 fps · なめらか</string>

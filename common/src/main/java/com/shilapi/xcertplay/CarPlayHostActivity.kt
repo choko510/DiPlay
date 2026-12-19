@@ -648,6 +648,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private var locationReportingEnabled = false
     private var locationPermissionAvailable = false
     private var speedAdaptiveHostAttached = false
+    private var usePhoneMicrophone = false
     private var microphoneAvailable = false
     private var microphonePermissionResolved = false
     private var wirelessEnabled = false
@@ -1159,7 +1160,7 @@ class CarPlayHostActivity : ComponentActivity() {
             }
             microphoneAvailable =
                 checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-            microphonePermissionResolved = microphoneAvailable
+            microphonePermissionResolved = usePhoneMicrophone || microphoneAvailable
             updateDebugOverlays()
         } else {
             val displayGeneration = autoDisplayGeneration
@@ -1182,7 +1183,7 @@ class CarPlayHostActivity : ComponentActivity() {
             }
             microphoneAvailable =
                 checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-            microphonePermissionResolved = microphoneAvailable
+            microphonePermissionResolved = usePhoneMicrophone || microphoneAvailable
             if (reusedBackgroundSession) {
                 updateDebugOverlays()
             } else if (microphonePermissionResolved) {
@@ -1253,6 +1254,7 @@ class CarPlayHostActivity : ComponentActivity() {
             advancedAudioChannelMappingSupported &&
                 AirPlayPersistence.loadAdvancedAudioChannelMapping(this)
         navigationAudioRoute = AirPlayPersistence.loadNavigationAudioRoute(this)
+        usePhoneMicrophone = AirPlayPersistence.loadUsePhoneMicrophone(this)
         autoStartOnBoot = AirPlayPersistence.loadAutoStartOnBoot(this)
         carPlayName = AirPlayPersistence.loadCarPlayName(this)
         manufacturer = AirPlayPersistence.loadManufacturer(this)
@@ -2881,6 +2883,21 @@ class CarPlayHostActivity : ComponentActivity() {
         }
 
         content.addView(
+            settingsSwitchRow(
+                label = getString(R.string.ui_use_phone_microphone),
+                checked = usePhoneMicrophone,
+                description = getString(R.string.ui_use_phone_microphone_description),
+            ) { checked ->
+                usePhoneMicrophone = checked
+                appendLog("Use iPhone microphone ${if (checked) "enabled" else "disabled"}; applies on reconnect")
+            },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(12) },
+        )
+
+        content.addView(
             settingsCategoryHeader(getString(R.string.host_section_identity_appearance)),
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -3354,6 +3371,7 @@ class CarPlayHostActivity : ComponentActivity() {
         AirPlayPersistence.saveAutoStartOnBoot(this, autoStartOnBoot)
         AirPlayPersistence.saveAdvancedAudioChannelMapping(this, advancedAudioChannelMapping)
         AirPlayPersistence.saveNavigationAudioRoute(this, navigationAudioRoute)
+        AirPlayPersistence.saveUsePhoneMicrophone(this, usePhoneMicrophone)
         AirPlayPersistence.saveDisplayScaleTenths(this, displayScaleTenths)
         AirPlayPersistence.saveFps(this, fps)
         AirPlayPersistence.saveWidthPhysicalMm(this, widthPhysicalMm)
@@ -4760,7 +4778,7 @@ class CarPlayHostActivity : ComponentActivity() {
             main = display,
             rightHandDrive = rightHandDrive,
             hevc = hevcEnabled,
-            microphone = microphoneAvailable,
+            microphone = effectiveHeadUnitMicrophoneEnabled(),
             wirelessAudio = wirelessEnabled,
             manufacturer = normalizedManufacturer(),
             model = normalizedModel(),
@@ -5062,10 +5080,13 @@ class CarPlayHostActivity : ComponentActivity() {
         )
     }
 
+    private fun effectiveHeadUnitMicrophoneEnabled(): Boolean =
+        microphoneAvailable && !usePhoneMicrophone
+
     private fun createMediaEngine(sink: AndroidMediaSink): CarPlayMediaEngine =
         CarPlayMediaEngine(
             sink = sink,
-            microphoneEnabled = microphoneAvailable,
+            microphoneEnabled = effectiveHeadUnitMicrophoneEnabled(),
             audioCaptureDirectory = audioCaptureDirectory(),
         )
 
@@ -5447,6 +5468,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 "video=${if (airPlayConfig.hevc) "HEVC" else "H.264"} " +
                 "decoder=${if (airPlayConfig.hevc && hevcSoftwareDecoderEnabled) "software" else "hardware"} " +
                 "microphone=${airPlayConfig.microphone} " +
+                "${AirPlayPersistence.diagnosticMicMode(usePhoneMicrophone)} " +
                 "location=${if (config.locationReportingEnabled) "enabled" else "disabled"} " +
                 "mfi=${mfiTargetLabel(config.mfiTarget)}",
         )
@@ -5458,6 +5480,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 "hevc=${airPlayConfig.hevc} " +
                 "softwareHevc=${airPlayConfig.hevc && hevcSoftwareDecoderEnabled} " +
                 "microphone=${airPlayConfig.microphone} " +
+                "${AirPlayPersistence.diagnosticMicMode(usePhoneMicrophone)} " +
                 "location=${config.locationReportingEnabled} " +
                 "mfi=${config.mfiTarget}",
         )

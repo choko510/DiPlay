@@ -59,6 +59,7 @@ object AirPlayPersistence {
     private const val KEY_HEVC_SOFTWARE_DECODER = "hevc_software_decoder"
     private const val KEY_ADVANCED_AUDIO_CHANNEL_MAPPING = "advanced_audio_channel_mapping"
     private const val KEY_NAVIGATION_AUDIO_ROUTE = "navigation_audio_route"
+    private const val KEY_USE_PHONE_MICROPHONE = "use_phone_microphone"
     private const val KEY_WIRELESS_ENABLED = "wireless_enabled"
     private const val KEY_WIRELESS_HOTSPOT_MODE = "wireless_hotspot_mode"
     private const val KEY_MANUAL_HOTSPOT_SSID = "manual_hotspot_ssid"
@@ -477,6 +478,19 @@ object AirPlayPersistence {
             .putBoolean(KEY_RIGHT_HAND_DRIVE, rightHandDrive)
             .apply()
     }
+
+    fun loadUsePhoneMicrophone(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_USE_PHONE_MICROPHONE, false)
+
+    fun saveUsePhoneMicrophone(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_USE_PHONE_MICROPHONE, enabled)
+            .apply()
+    }
+
+    fun diagnosticMicMode(usePhoneMicrophone: Boolean): String =
+        if (usePhoneMicrophone) "micMode=iphone_fallback (disabled by user)" else "micMode=head_unit"
 
     fun loadHideTopBar(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
